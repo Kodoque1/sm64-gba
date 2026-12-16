@@ -55,6 +55,8 @@ struct MailState {
 };
 
 #define MAIL_FLAG_NO_MARIO 1 /* draw the scene without Mario and his shadow (another console draws him) */
+#define MAIL_FLAG_FACETS 2   /* draw each triangle of the level in a colour of its own (its number), so that the
+                              * picture tells which pixels belong to one triangle; set for a whole run */
 
 struct Mailbox {
     mb_u32 magic;        /* MAILBOX_MAGIC once the ROM has started */

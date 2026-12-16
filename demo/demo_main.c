@@ -682,6 +682,7 @@ int main(void) {
 #ifdef DEMO_VIEW
     struct MailState mail;
     u32 viewSeq = 0, viewArrived = 0;
+    s32 viewFacets = -1;
 #else
     struct MailState mailOut;
 #endif
@@ -767,6 +768,12 @@ int main(void) {
         }
         if (mail.quality >= 0 && mail.quality < NUM_QUALITY) quality = mail.quality;
         qv = kQuality[quality];
+        if ((mail.flags & MAIL_FLAG_FACETS) && viewFacets != sLevel) {
+            /* the level's triangles, once per level: 64 colours in turn, the fog's 4 steps left free below them */
+            u32 ti;
+            for (ti = 0; ti < gRMesh.numTris; ti++) gRMesh.tris[ti].color = (u8) (((ti * 37) & 63) << 2);
+            viewFacets = sLevel;
+        }
 #endif
         qualityUsed = quality;
 #ifdef DEMO_BENCH
