@@ -333,9 +333,26 @@ offset to one side (+2, -9, +1).
     the test at one sampled frame, 72% of the sky).
   The carrying itself is right (a picture carried onto its own moment puts
   every point at its own distance, ratio 1.000). What is wrong is the
-  premise at 7 s. It needs a Game Boy an order of magnitude faster, calm
-  footage (the controller script, a slow camera), or a narrower claim: only
-  Mario's past self on the Game Boy, the level in the present.
+  premise at 7 s.
+- **Only Mario is late** (`--gb-ghost`, the narrower version the owner asked
+  for next): the level in the present on every console, and the Game Boy's
+  Mario of 7 s ago stood up where he stood then, as a cut-out sized by
+  distance and hidden by what is in front of that spot now. `each`: every
+  moment's picture, shown when it was finished (it would take as many Game
+  Boys as that is frames, taking turns); `live`: one Game Boy, each picture
+  it finishes leaves its Mario standing in the level. The cut-out is right
+  when it shows (a green Mario standing in the pool the N64's Mario is
+  crossing), and it almost never shows: his spot of 7 s ago is inside the
+  picture in 29 of the 1555 frames. Even his spot of half a second ago is
+  inside it in only 59%, of 2 s ago in 14%.
+
+The reason is the same for both and is not about speed alone: the game's
+camera follows Mario from behind and looks where he is going. Where he was
+is behind the camera. The past can only show in footage where it stays in
+view: Mario circling in one place (the 29 frames are the pool in Whomp's
+Fortress), or a camera that stands back and watches. The demos the game
+plays by itself are runs forward. So this needs footage played for it, with
+the controller script, which has not been used yet.
 
 ## What does not exist yet
 
