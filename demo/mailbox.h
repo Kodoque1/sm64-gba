@@ -70,6 +70,20 @@ struct Mailbox {
 typedef char mailbox_state_is_25_words[sizeof(struct MailState) == 100 ? 1 : -1];
 typedef char mailbox_is_33_words[sizeof(struct Mailbox) == 132 ? 1 : -1];
 
+/* Mario's pose as the N64 handed it to its graphics chip (m64_runner --poses):
+ * for each of his 20 animated parts, the matrix from the part's own
+ * coordinates to view space (x right, y up, z forward). m[p][0..8]: rows for
+ * the part's x, y, z axes, times 1024 (his model is drawn at a quarter size,
+ * so they fit [-256, 256]); m[p][9..11]: the part's origin, world units.
+ * view = (x * row0 + y * row1 + z * row2) / 1024 + origin. A console that
+ * takes it finds it right after the mailbox. */
+#define MAIL_POSE_PARTS 20
+struct MailPose {
+    mb_u32 valid;                    /* bit p: part p was drawn this frame */
+    short m[MAIL_POSE_PARTS][12];
+};
+typedef char mailpose_is_484_bytes[sizeof(struct MailPose) == 484 ? 1 : -1];
+
 #define MAILBOX ((volatile struct Mailbox *) MAILBOX_ADDR)
 
 #endif

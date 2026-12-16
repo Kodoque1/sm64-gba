@@ -2,8 +2,11 @@
  * Plays a state stream to the Game Boy view ROM in an emulator (libmgba) and
  * writes the picture the Game Boy shows for each state.
  *
- *   gb_runner ROM.gb --mail-play states.bin --out DIR [--mail-flags N] [--max-frames N]
- *             [--profile FILE --profile-state K]
+ *   gb_runner ROM.gb --mail-play states.bin --out DIR [--poses poses.bin] [--mail-flags N]
+ *             [--max-frames N] [--profile FILE --profile-state K]
+ *
+ * --poses: Mario's pose per state (m64_runner --poses), written right after
+ * the mailbox.
  *
  * --profile: state K is run one instruction at a time and FILE gets, for
  * every address, how many instructions ran there (tools/gb_profile.py turns
@@ -50,6 +53,8 @@ int main(int argc, char **argv) {
     unsigned width, height, flags = 0;
     long maxFrames = 4000, k = 0, total = 0, worst = 0, mismatched = 0, profState = 0;
     const char *profile = NULL;
+    FILE *poses = NULL;
+    struct MailPose pose;
     static uint32_t hist[0x10000];
     color_t *video;
     struct MailState s;
@@ -62,6 +67,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) flags = (unsigned) strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) maxFrames = atol(argv[++i]);
         else if (strcmp(argv[i], "--profile") == 0 && i + 1 < argc) profile = argv[++i];
+        else if (strcmp(argv[i], "--poses") == 0 && i + 1 < argc) poses = fopen(argv[++i], "rb");
         else if (strcmp(argv[i], "--profile-state") == 0 && i + 1 < argc) profState = atol(argv[++i]);
     }
     if (argc < 2 || play == NULL || out == NULL) {
@@ -106,6 +112,11 @@ int main(int argc, char **argv) {
         unsigned x, y, wrong = 0;
         FILE *f;
         s.flags |= flags;
+        memset(&pose, 0, sizeof(pose));
+        if (poses != NULL && fread(&pose, sizeof(pose), 1, poses) != 1) memset(&pose, 0, sizeof(pose));
+        for (i = 0; i < (int) sizeof(pose); i++) {
+            core->rawWrite8(core, MAILBOX_ADDR_GB + sizeof(struct Mailbox) + i, -1, ((const uint8_t *) &pose)[i]);
+        }
         for (i = 0; i < (int) (sizeof(s) / 4); i++) wr32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, s) + 4 * i, w[i]);
         wr32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, seq), seq);
         if (profile != NULL && k == profState) {

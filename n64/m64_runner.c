@@ -20,6 +20,12 @@
  *                state as DIR/NNNNNN.ppm, numbered like the states
  *   --depth DIR  with --shots: also write each state's depth picture as
  *                DIR/NNNNNN.z (header "Z1\nW H\n", then W*H floats)
+ *   --poses FILE --mario-parts FILE
+ *                also write, per state, Mario's pose as the game handed it
+ *                to the graphics chip: for each of his 20 animated parts the
+ *                matrix from the part's own coordinates to the view (struct
+ *                MailPose, demo/mailbox.h). FILE 2 is tools/mario_parts.py's
+ *                table of his display lists.
  *   --no-mario   the game does not draw Mario (his model's scale is set to
  *                zero and his shadow made transparent; the simulation is not
  *                touched: the states are the same)
@@ -218,6 +224,76 @@ static void on_drawn(void) {
     sDepthState = -1;
 }
 
+/* ---------- Mario's pose, from the display list ----------
+ * For every part the game draws it sends a matrix (model to view space,
+ * loaded whole) and then the part's display list, at the top level of the
+ * frame's list. We scan that level, remember the last matrix, and when a
+ * display list is one of Mario's take the matrix as that part's. */
+static FILE *sPoses;
+static unsigned char *(*sVideoDmem)(void);
+static struct { uint32_t addr; int part, own; } sMarioDls[128];
+static int sNumMarioDls;
+
+static void load_mario_parts(const char *path) {
+    FILE *f = fopen(path, "r");
+    unsigned long a;
+    int part, own;
+    if (f == NULL) {
+        fprintf(stderr, "m64_runner: cannot read %s\n", path);
+        exit(2);
+    }
+    while (sNumMarioDls < 128 && fscanf(f, "%li %d %d", (long *) &a, &part, &own) == 3) {
+        sMarioDls[sNumMarioDls].addr = (uint32_t) a;
+        sMarioDls[sNumMarioDls].part = part;
+        sMarioDls[sNumMarioDls].own = own;
+        sNumMarioDls++;
+    }
+    fclose(f);
+}
+
+static void write_pose(void) {
+    struct MailPose pose;
+    uint32_t seg[16], pc, mtx = 0, task;
+    int n, k, own[MAIL_POSE_PARTS];
+    memset(&pose, 0, sizeof(pose));
+    memset(seg, 0, sizeof(seg));
+    memset(own, 0, sizeof(own));
+    memcpy(&task, sVideoDmem() + 0xFC0 + 48, 4); /* the task's data pointer: the display list */
+    pc = task & 0x7FFFFF;
+    for (n = 0; n < 200000; n++, pc += 8) {
+        uint32_t w0 = r32(pc), w1 = r32(pc + 4), op = w0 >> 24;
+        if (op == 0xB8) break;                                            /* end of the list */
+        if (op == 0xBC && (w0 & 0xFF) == 0x06) seg[((w0 >> 10) & 0xF)] = w1 & 0x7FFFFF; /* a segment's base */
+        else if (op == 0x01 && !((w0 >> 16) & 0x01)) mtx = w1;            /* a model-view matrix */
+        else if (op == 0x06) {
+            for (k = 0; k < sNumMarioDls; k++) {
+                int p = sMarioDls[k].part, i, j;
+                uint32_t m;
+                if (sMarioDls[k].addr != w1) continue;
+                if ((pose.valid >> p & 1) && own[p] >= sMarioDls[k].own) break;
+                m = ((mtx >> 24) < 16 ? seg[mtx >> 24] : 0) + (mtx & 0xFFFFFF);
+                for (i = 0; i < 4; i++) {
+                    for (j = 0; j < 3; j++) {
+                        int32_t fixed = (int32_t) ((uint32_t) (uint16_t) r16(m + 2 * (4 * i + j)) << 16
+                                                   | (uint16_t) r16(m + 32 + 2 * (4 * i + j)));
+                        double v = fixed / 65536.0;
+                        long q;
+                        if (j == 2) v = -v;          /* the game's view looks down -z; the consoles below look down +z */
+                        q = lrint(i < 3 ? v * 1024.0 : v);
+                        if (i < 3) q = q > 256 ? 256 : q < -256 ? -256 : q;
+                        else q = q > 32767 ? 32767 : q < -32767 ? -32767 : q;
+                        pose.m[p][i * 3 + j] = (int16_t) q;
+                    }
+                }
+                pose.valid |= 1u << p;
+                own[p] = sMarioDls[k].own;
+                break;
+            }
+        }
+    }
+    fwrite(&pose, sizeof(pose), 1, sPoses);
+}
+
 static void w16(uint32_t a, uint16_t v) { memcpy(sRdram + ((a & 0x7FFFFE) ^ 2), &v, 2); }
 static uint32_t sLastTimer = 0xFFFFFFFFu;
 
@@ -280,6 +356,7 @@ static void on_display_list(unsigned char *rdram) {
         s.camYaw = (uint32_t) (int) lrintf(atan2f(dx, dz) * (32768.0f / 3.14159265f)) & 0xFFFF;
         s.camPitch = (uint32_t) (int) lrintf(atan2f(dy, hd) * (32768.0f / 3.14159265f)) & 0xFFFF;
         fwrite(&s, sizeof(s), 1, sStates);
+        if (sPoses != NULL) write_pose();
         sShotState = sWritten;
         sDepthState = sWritten;
         sShotVi = sVi;
@@ -369,6 +446,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--interpreter") == 0) emuMode = 0;
         else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) sShots = argv[++i];
         else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) sDepth = argv[++i];
+        else if (strcmp(argv[i], "--poses") == 0 && i + 1 < argc) sPoses = fopen(argv[++i], "wb");
+        else if (strcmp(argv[i], "--mario-parts") == 0 && i + 1 < argc) load_mario_parts(argv[++i]);
         else if (strcmp(argv[i], "--no-mario") == 0) sNoMario = 1;
         else if (strcmp(argv[i], "--no-hud") == 0) sNoHud = 1;
         else if (strcmp(argv[i], "--verbose") == 0) sVerbose = 1;
@@ -442,6 +521,7 @@ int main(int argc, char **argv) {
     ((PluginStartupFn) must_sym(input, "PluginStartup"))(core, "input", on_debug);
     ((PluginStartupFn) must_sym(rsp, "PluginStartup"))(core, "rsp", on_debug);
     ((void (*)(void (*)(unsigned char *))) must_sym(video, "ladder_video_hook"))(on_display_list);
+    sVideoDmem = (unsigned char *(*)(void)) must_sym(video, "ladder_video_dmem");
     if (sDepth != NULL) {
         sGlReadPixels = (void (*)(int, int, int, int, unsigned, unsigned, void *)) must_sym(must_open("libGL.so.1"), "glReadPixels");
         ((void (*)(void (*)(void))) must_sym(video, "ladder_video_drawn_hook"))(on_drawn);

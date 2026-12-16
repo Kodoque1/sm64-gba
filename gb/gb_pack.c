@@ -132,6 +132,33 @@ static int pack(const char *in, const char *out) {
         printf("level %d: %d vertices, %d triangles, %lu bytes in bank %d\n", lv, L->numVerts, L->numTris,
                (unsigned long) size, LV_FIRST_BANK + lv);
     }
+    {
+        /* Mario: his materials' mid-lit colours by plain brightness, so cap, face and overalls stay apart */
+        u8 *b = rom + (size_t) MR_BANK * 0x4000, *p = b + MR_VERTS;
+        if (gImpMarioNumVerts > MR_MAX_VERTS || gImpMarioNumTris > MR_MAX_TRIS) {
+            fprintf(stderr, "gb_pack: Mario's model does not fit\n");
+            return 1;
+        }
+        memset(b, 0, 0x4000);
+        b[0] = (u8) gImpMarioNumVerts;
+        b[1] = (u8) gImpMarioNumTris;
+        for (i = 0; i < gImpMarioNumVerts; i++, p += 8) {
+            put16(p, (u16) gImpMarioVerts[i].x);
+            put16(p + 2, (u16) gImpMarioVerts[i].y);
+            put16(p + 4, (u16) gImpMarioVerts[i].z);
+            p[6] = gImpMarioVerts[i].part;
+        }
+        for (i = 0; i < gImpMarioNumTris; i++, p += 4) {
+            unsigned c = gImpMarioPal[gImpMarioTris[i].mat * 4 + 2];
+            double y = (0.299 * (c & 31) + 0.587 * ((c >> 5) & 31) + 0.114 * ((c >> 10) & 31)) / 31.0;
+            int l = (int) floor((V_LEVELS - 1) * (1.0 - y) + 0.5);
+            p[0] = (u8) gImpMarioTris[i].v[0];
+            p[1] = (u8) gImpMarioTris[i].v[1];
+            p[2] = (u8) gImpMarioTris[i].v[2];
+            p[3] = (u8) (l < 1 ? 1 : l > V_LEVELS - 1 ? V_LEVELS - 1 : l);
+        }
+        printf("Mario: %d vertices, %d triangles in bank %d\n", gImpMarioNumVerts, gImpMarioNumTris, MR_BANK);
+    }
     for (i = 0; i < (int) sizeof(rom); i++) {
         if (i != 0x14E && i != 0x14F) sum += rom[i];
     }

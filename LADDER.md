@@ -185,7 +185,7 @@ have not explained (model difference or registration).
 ### The Game Boy rung (`gb/`, `make gb-view`, `make ladder-route3`)
 
 A third console, beyond the GBA: `build/gb/sm64view.gb`, a 128 KB MBC5
-cartridge built with SDCC that only draws. Same contract as the GBA view: the
+cartridge (32 KB of RAM) built with SDCC that only draws. Same contract as the GBA view: the
 state arrives in the mailbox (at 0xC000, the bottom of work RAM; same layout),
 the ROM draws it and answers with `ack`.
 
@@ -204,9 +204,9 @@ the ROM draws it and answers with `ack`.
   256 depth buckets, far to near (no depth buffer); spans filled 8 pixels at
   a time into a back buffer in cartridge RAM that already has the tiles'
   format; then copied to video RAM in the gaps when it is writable.
-- **Mario is a stand-in**: two boxes and a shadow, drawn last (so never
-  hidden by what is in front of him), sized and placed to cover what the
-  GBA's Mario covers. The imported model and its animation are not ported.
+- **Mario** is the imported low-poly model (136 vertices, 212 triangles, in
+  its own ROM bank), drawn after the level, so he is never hidden by what is
+  in front of him. The Game Boy animates nothing: see "Mario's pose" below.
 - **The compiler** (SDCC 4.2.0) dies on two constructs, worked around in
   `main`: a write to address 0, and the address of a member of a struct at a
   constant address.
@@ -224,17 +224,63 @@ states of the N64's demos, each drawn with and without Mario:
   of a second later, 0.810. Where the GBA has no sky, the Game Boy leaves
   0.09% of the picture uncovered on average (worst state 3.49%): pinholes at
   T-junctions that widening the spans by a pixel does not close.
-- **Mario's place.** The stand-in's centre against the GBA's Mario, on the
-  720-wide canvas: sideways median +0.2 pixels (4.1 in size), up and down
-  +0.3; apart 12.3 (his pose moves his centre; a box does not follow), 18.3
-  against the later picture.
-- **Time.** The Game Boy needs 520 of its frames per picture on average, 952
-  at worst: 8.7 s and 15.9 s. It is a slide show, and the video hides that:
-  each state gets one picture however long it took. Where the time goes
-  (first 8 states, `-DPROF_NO_VERTS`, `_TRIS`, `_DRAW`): copying to video RAM
-  9 frames, transforming the vertices 130, sorting the triangles 44, drawing
-  452. All of it is plain C; the span fill, the edge walk and the multiply
-  in assembly are the obvious next step, with the host build as the referee.
+- **Mario's place.** His centre on the Game Boy against the GBA's Mario, on
+  the 720-wide canvas: sideways median -1.9 pixels (2.3 in size), up and down -2.3, apart 4.0; against the GBA's picture a third of a second later, 15.1. (With the first version's stand-in, two boxes
+  at his position, they were 12.3 pixels apart, 18.3 for the control.)
+- **Time.** The Game Boy needs 428 of its frames per picture on average, 541 at worst: 7.2 s and 9.1 s (349 and 460 without Mario). It is a slide show, and the video hides that: each state
+  gets one picture however long it took.
+
+#### Mario's pose: read from the N64's display list
+
+The Game Boy has the model but not the game's animation code or data. It does
+not need them: for every part of Mario the N64 draws, the game hands its
+graphics chip the part's matrix (model to view space, loaded whole) and then
+the part's display list, at the top level of the frame's list.
+`m64_runner --poses` scans that level at each frame, and when a display list
+is one of Mario's (`tools/mario_parts.py`: his 80 lists over three levels of
+detail, mapped to his 20 animated parts from the decompilation's geo layout
+and the ELF's symbols) takes the last matrix as that part's. Per state: 15
+parts drawn, 12 numbers each (`struct MailPose` in `demo/mailbox.h`), written
+after the mailbox. The Game Boy multiplies each vertex by its part's matrix
+and has it in camera space; torso tilt and head turns come along for free,
+since they are in the N64's matrices.
+
+Checked before the Game Boy uses it (`tools/ladder_pose_check.py`): the
+imported model placed with these matrices and projected with the game's field
+of view, against the pixels the N64 itself drew for Mario (depth of the run
+with him against the run without): overlap over union 0.835 (median of 385
+states, lowest tenth 0.792); with the pose of a third of a second later,
+0.382. It is not 1: the model is the low-poly one whatever the N64 chose.
+
+#### Speed: what was done, and what the profile says now
+
+The first version needed 520 Game Boy frames per picture (8.7 s). `make
+gb-profile` runs one state an instruction at a time and counts by function.
+It did not say what I expected (the span fill was 8%): over half was in the
+compiler's general 16- and 32-bit multiply and divide, called from the
+rotation, from clipping, and from a multiplication by 192 in every span.
+
+- `gb/fast.c`: the multiplies and divides the renderer needs, in assembly,
+  each with a C twin; the ROM tests every one against its twin when it
+  starts (300 cases each; the runner refuses a ROM that reports a mismatch),
+  and the host build runs the twins.
+- Clipping in 16 bits, with the same half-widths of the view as the outcodes.
+- Camera-space x and y of every vertex kept (in a second cartridge RAM bank's
+  worth of room), so a clipped triangle is not transformed again.
+
+Level alone: 520 -> 349 frames per picture. Mario's real model costs
+about 80 more. The profile is now flat: multiply 18%, filling 18%, clipping
+20%, the per-vertex and per-triangle loops 20%. What would move it next is
+not one routine: skipping the parts of the level out of view before
+transforming them (the GBA does), and the remaining loops in assembly.
+
+One measurement bug found on the way: some states took exactly twice as long.
+The ROM waited on the 32-bit sequence number; its CPU reads that a byte at a
+time and the bridge writes between two instructions, so when the number
+carried into its second byte the ROM could leave the wait with a torn value,
+acknowledge that, and draw the state again. The pictures were right, the
+times were not (the "worst" figures of the first version were such doubles).
+It now waits on one byte.
 
 Two things found on the way, both visible as uncovered pixels in the check:
 projection that rounded toward the screen's centre left the first row and
@@ -249,8 +295,9 @@ in and out together. The shared canvas is a little less tall with it (the
 Game Boy's 3/8 against the N64's 0.387).
 
 Weak points seen in the video: Cool Cool Mountain is nearly all light on the
-Game Boy (snow and sky are both at the light end); the stand-in is a dark
-blob; the N64's snowflakes and HUD stay on top of the Game Boy's side.
+Game Boy (snow and sky are both at the light end); Mario is about 20 pixels
+tall there, unlit, and always on top; the N64's snowflakes and HUD stay on
+top of the Game Boy's side.
 
 ## What does not exist yet
 
@@ -264,8 +311,8 @@ blob; the N64's snowflakes and HUD stay on top of the Game Boy's side.
   the N64's directly.
 - **Other moments of the game.** Only the game's own demos have been run. The
   runner takes a controller script (`--keys`), not yet used to reach a level.
-- **A Game Boy that keeps up**: 8.7 s per picture today (see above), and a
-  real Mario on it.
+- **A Game Boy that keeps up**: seconds per picture today (see above). Mario
+  on it is not hidden by what stands in front of him, and not lit.
 - **The other stops**: renderers for the DS, NES and SNES. Each is a ROM that
   reads the same state and draws it. Rough expectations, not measured: NES
   wireframe; DS textured triangles on its 3D hardware; SNES a few hundred

@@ -543,8 +543,10 @@ build/n64/us.addrs: build/n64/offsets tools/n64_addrs.py $(MAP)
 
 ladder-states: build/n64/m64_runner build/n64/m64_video.so build/n64/m64_input.so build/n64/us.addrs
 	@test -n "$(ROM)" || { echo "usage: make ladder-states ROM=path/to/your/sm64.z64"; exit 1; }
+	$(PYTHON) tools/mario_parts.py --decomp $(SM64) --elf $(MAP:.map=.elf) > build/n64/mario_parts.txt
 	./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states.bin \
-	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --log build/n64/states.log
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --log build/n64/states.log \
+	    --poses build/n64/poses.bin --mario-parts build/n64/mario_parts.txt
 
 ladder-gba: ladder-states build/demo/sm64view.gba build/mgba_runner
 	rm -rf build/n64/gba_frames && mkdir -p build/n64/gba_frames
@@ -610,9 +612,9 @@ build/gb/tables.rel: build/gb/tables.c gb/view.h
 # home.rel is linked first: its code must stay below 0x4000 (it switches the
 # bank above), and all code below 0x8000 (bank 1, mapped unless a level is)
 build/gb/sm64view.gb: $(GB_RELS) build/gb/gb_pack
-	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC0A0 -o build/gb/view.ihx $(GB_RELS)
+	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC280 -o build/gb/view.ihx $(GB_RELS)
 	$(PYTHON) tools/gb_map_check.py build/gb/view.map
-	makebin -Z -yt 0x1A -yo 8 -ya 1 -yn SM64VIEW build/gb/view.ihx build/gb/view_code.gb
+	makebin -Z -yt 0x1A -yo 8 -ya 4 -yn SM64VIEW build/gb/view.ihx build/gb/view_code.gb
 	./build/gb/gb_pack pack build/gb/view_code.gb $@
 
 build/gb/host_view: gb/host_view.c gb/view.c gb/view.h build/gb/tables.c demo/mailbox.h | build/gb
@@ -630,27 +632,31 @@ gb-profile: build/gb/sm64view.gb build/gb/gb_runner
 	mkdir -p build/gb/prof
 	$(GB_CC) -Dstatic= -c gb/view.c -o build/gb/prof/view.rel
 	$(GB_CC) -Dstatic= -c gb/fast.c -o build/gb/prof/fast.rel
-	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC0A0 -o build/gb/prof/view.ihx \
+	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC280 -o build/gb/prof/view.ihx \
 	    build/gb/crt0.rel build/gb/home.rel build/gb/prof/view.rel build/gb/prof/fast.rel build/gb/tables.rel
-	makebin -Z -yt 0x1A -yo 8 -ya 1 build/gb/prof/view.ihx build/gb/prof/code.gb
+	makebin -Z -yt 0x1A -yo 8 -ya 4 build/gb/prof/view.ihx build/gb/prof/code.gb
 	./build/gb/gb_pack pack build/gb/prof/code.gb build/gb/prof/view.gb > /dev/null
 	./build/gb/gb_runner build/gb/prof/view.gb --mail-play build/n64/states.bin --out build/gb/prof \
-	    --max-frames 20000 --profile build/gb/prof/hist.bin --profile-state $(GB_PROFILE_STATE) > /dev/null
+	    --poses build/n64/poses.bin --max-frames 20000 --profile build/gb/prof/hist.bin \
+	    --profile-state $(GB_PROFILE_STATE) > /dev/null
 	$(PYTHON) tools/gb_profile.py build/gb/prof/hist.bin build/gb/prof/view.map
 
 # Three consoles in one picture: after `make ladder-route`, the Game Boy draws
-# the same states twice (with and without Mario; about a quarter of an hour:
-# it needs some 11 s of its own time per picture), its pictures are checked
-# against the host build of the same C and against the GBA's view, and the
+# the same states twice (with and without Mario; some ten minutes: it needs
+# about 7 s of its own time per picture), its pictures are checked
+# against the host build of the same C and against the GBA's view (Mario's
+# pose, read from the N64's display list, against the N64's own Mario), and the
 # router sweeps two frontiers: N64 | GBA | Game Boy.
 ladder-route3: build/gb/sm64view.gb build/gb/host_view build/gb/gb_runner
 	test -d build/n64/z_a || $(MAKE) ladder-route
 	rm -rf build/gb/emu_g build/gb/emu_h build/gb/host_g build/gb/host_h build/n64/route3
 	mkdir -p build/gb/emu_g build/gb/emu_h build/gb/host_g build/gb/host_h
-	./build/gb/host_view build/gb/sm64view.gb build/n64/states.bin build/gb/host_g
+	$(PYTHON) tools/ladder_pose_check.py --rom build/gb/sm64view.gb --poses build/n64/poses.bin \
+	    --depth build/n64/z_a --depth-nomario build/n64/z_b
+	./build/gb/host_view build/gb/sm64view.gb build/n64/states.bin build/gb/host_g 0 build/n64/poses.bin
 	./build/gb/host_view build/gb/sm64view.gb build/n64/states.bin build/gb/host_h 1
-	./build/gb/gb_runner build/gb/sm64view.gb --mail-play build/n64/states.bin --out build/gb/emu_g \
-	    --max-frames 20000 > build/gb/emu_g.txt & \
+	./build/gb/gb_runner build/gb/sm64view.gb --mail-play build/n64/states.bin --poses build/n64/poses.bin \
+	    --out build/gb/emu_g --max-frames 20000 > build/gb/emu_g.txt & \
 	./build/gb/gb_runner build/gb/sm64view.gb --mail-play build/n64/states.bin --out build/gb/emu_h \
 	    --mail-flags 1 --max-frames 20000 > build/gb/emu_h.txt; wait
 	$(PYTHON) tools/ladder_gb_check.py --emu build/gb/emu_g --emu-nomario build/gb/emu_h \

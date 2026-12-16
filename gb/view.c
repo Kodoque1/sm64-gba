@@ -17,7 +17,11 @@
  *  - painter's algorithm over 256 depth buckets, far to near;
  *  - spans are filled a byte (8 pixels) at a time into a back buffer that
  *    already has the tiles' format.
- * Mario is a stand-in for now: two boxes and a shadow, drawn last.
+ * Mario is the imported low-poly model. Each of his parts is placed by the
+ * matrix the N64 itself computed for it this frame (struct MailPose, read by
+ * the bridge from the N64's display list), so the Game Boy animates nothing:
+ * it transforms 136 vertices and sorts and fills his triangles, after the
+ * level (so he is never hidden by what is in front of him).
  *
  * The same file compiles for the host (gb/host_view.c): the check compares
  * the emulated ROM's pictures with the host's, pixel for pixel.
@@ -36,11 +40,25 @@
 #define NO_POLY 0xFFFFu
 
 #ifdef __SDCC
-/* cartridge RAM: the back buffer and the depth sort */
+/* Cartridge RAM, two 8 KB banks. Bank 0: the back buffer, the vertices'
+ * camera-space x and y, Mario's vertices. Bank 1: the depth sort. */
+#define RAMBANK(n) (*(volatile u8 *) 0x4000 = (n))
 #define FB ((u8 *) 0xA000)
-#define sNext ((u16 *) 0xAF00)
-#define sBucket ((u16 *) 0xB800)
+#define sVX ((s16 *) 0xAF00)
+#define sVY ((s16 *) 0xB480)
+#define sMX ((s16 *) 0xBA00)
+#define sMY ((s16 *) 0xBB40)
+#define sMZ ((s16 *) 0xBC80)
+#define sMSX ((u8 *) 0xBDC0)
+#define sMSY ((u8 *) 0xBE60)
+#define sMOC ((u8 *) 0xBF00)
+#define sNext ((u16 *) 0xA000)
+#define sBucket ((u16 *) 0xA900)
 #else
+#define RAMBANK(n)
+static s16 sVX[V_MAX_VERTS], sVY[V_MAX_VERTS];
+static s16 sMX[MR_MAX_VERTS], sMY[MR_MAX_VERTS], sMZ[MR_MAX_VERTS];
+static u8 sMSX[MR_MAX_VERTS], sMSY[MR_MAX_VERTS], sMOC[MR_MAX_VERTS];
 u8 gHostFb[V_FB_BYTES];
 u8 gHostLabel[V_W * V_H], gHostLabelNow; /* host only: what drew each pixel (0 background, 1 level, 2 Mario) */
 static u16 sNext[V_MAX_TRIS];
@@ -50,7 +68,8 @@ static u16 sBucket[256];
 
 /* per-frame vertex cache */
 static u8 sSX[V_MAX_VERTS], sSY[V_MAX_VERTS], sOC[V_MAX_VERTS];
-static s16 sVX[V_MAX_VERTS], sVY[V_MAX_VERTS], sVZ[V_MAX_VERTS];
+static s16 sVZ[V_MAX_VERTS];
+static u8 sMNext[MR_MAX_TRIS], sMHead[64], sMOk[MAIL_POSE_PARTS], sMNumV, sMNumT;
 
 static u8 sLut[192], sSky[16];
 static u16 sNumVerts, sNumTris, sTriOfs;
@@ -460,7 +479,7 @@ static void draw_level_tri(u16 t) {
     draw_cam_poly(3, level, !(flags & LV_FLAG_DOUBLE));
 }
 
-/* ---------- Mario: a stand-in ---------- */
+/* ---------- Mario ---------- */
 
 static s16 f2i(u32 b) {
     u8 e = (u8) (b >> 23);
@@ -471,17 +490,108 @@ static s16 f2i(u32 b) {
     return (b & 0x80000000UL) ? -v : v;
 }
 
-static void box(s16 x, s16 y0, s16 y1, s16 z, s16 half, u8 level) {
-    sAX[0] = x - half; sAY[0] = y0; sAZ[0] = z;
-    sAX[1] = x + half; sAY[1] = y0; sAZ[1] = z;
-    sAX[2] = x + half; sAY[2] = y1; sAZ[2] = z;
-    sAX[3] = x - half; sAY[3] = y1; sAZ[3] = z;
-    draw_cam_poly(4, level, 0);
+/* his model: every vertex from its part's coordinates straight to camera
+ * space by the part's matrix, then his triangles far to near */
+static void draw_model(const struct MailPose *pose) {
+    u8 i, k, n, a, b, c, oa, ob, oc, bank = gLevelBank;
+    s16 x, y, z, t, zmin = 32767, key, base;
+    const s16 *m;
+    u8 *p;
+    u16 triOfs = MR_VERTS + ((u16) sMNumV << 3);
+    u32 valid = pose->valid;
+
+    for (i = 0; i < MAIL_POSE_PARTS; i++) {
+        sMOk[i] = (u8) (valid & 1);
+        valid >>= 1;
+    }
+    gLevelBank = MR_BANK;
+    for (i = 0; i < sMNumV;) {
+        n = sMNumV - i > 16 ? 16 : sMNumV - i;
+        lv_copy(MR_VERTS + ((u16) i << 3), sBuf, (u8) (n << 3));
+        p = sBuf;
+        for (k = 0; k < n; k++, i++, p += 8) {
+            if (p[6] >= MAIL_POSE_PARTS || !sMOk[p[6]]) {
+                sMOC[i] = 0x80; /* its part was not drawn */
+                continue;
+            }
+            m = pose->m[p[6]];
+            x = rd16(p);
+            y = rd16(p + 2);
+            z = rd16(p + 4);
+            for (a = 0; a < 3; a++) {
+                t = MULQ8(x, m[a]);
+                key = MULQ8(y, m[3 + a]);
+                t += key;
+                key = MULQ8(z, m[6 + a]);
+                sCam[a] = ((t + key) >> 2) + m[9 + a];
+            }
+            sMX[i] = sCam[0];
+            sMY[i] = sCam[1];
+            sMZ[i] = sCam[2];
+            if (sCam[2] < zmin) zmin = sCam[2];
+            oc = outcode(sCam[0], sCam[1], sCam[2]);
+            sMOC[i] = oc;
+            if (!oc) {
+                project(0, sCam[0], sCam[1], sCam[2]);
+                sMSX[i] = sPX[0];
+                sMSY[i] = sPY[0];
+            }
+        }
+    }
+    for (k = 0; k < 64; k++) sMHead[k] = 0xFF;
+    base = (zmin >> 2) * 3;
+    for (i = 0; i < sMNumT;) {
+        n = sMNumT - i > 32 ? 32 : sMNumT - i;
+        lv_copy(triOfs + ((u16) i << 2), sBuf, (u8) (n << 2));
+        p = sBuf;
+        for (k = 0; k < n; k++, i++, p += 4) {
+            a = p[0];
+            b = p[1];
+            c = p[2];
+            oa = sMOC[a];
+            ob = sMOC[b];
+            oc = sMOC[c];
+            if (((oa | ob | oc) & 0x80) || (oa & ob & oc)) continue;
+            if (!(oa | ob | oc)) {
+                sPX[0] = sMSX[a]; sPY[0] = sMSY[a];
+                sPX[1] = sMSX[b]; sPY[1] = sMSY[b];
+                sPX[2] = sMSX[c]; sPY[2] = sMSY[c];
+                if (cross(1, 2) >= 0) continue;
+            }
+            key = ((sMZ[a] >> 2) + (sMZ[b] >> 2) + (sMZ[c] >> 2) - base) >> 1;
+            if (key < 0) key = 0;
+            if (key > 63) key = 63;
+            sMNext[i] = sMHead[key];
+            sMHead[key] = i;
+        }
+    }
+    for (k = 64; k-- != 0;) {
+        i = sMHead[k];
+        while (i != 0xFF) {
+            lv_copy(triOfs + ((u16) i << 2), sBuf, 4);
+            a = sBuf[0];
+            b = sBuf[1];
+            c = sBuf[2];
+            if (!(sMOC[a] | sMOC[b] | sMOC[c])) {
+                sPX[0] = sMSX[a]; sPY[0] = sMSY[a];
+                sPX[1] = sMSX[b]; sPY[1] = sMSY[b];
+                sPX[2] = sMSX[c]; sPY[2] = sMSY[c];
+                fill_poly(3, sBuf[3]);
+            } else {
+                sAX[0] = sMX[a]; sAY[0] = sMY[a]; sAZ[0] = sMZ[a];
+                sAX[1] = sMX[b]; sAY[1] = sMY[b]; sAZ[1] = sMZ[b];
+                sAX[2] = sMX[c]; sAY[2] = sMY[c]; sAZ[2] = sMZ[c];
+                draw_cam_poly(3, sBuf[3], 1);
+            }
+            i = sMNext[i];
+        }
+    }
+    gLevelBank = bank;
 }
 
-static void draw_mario(const struct MailState *s) {
+static void draw_mario(const struct MailState *s, const struct MailPose *pose) {
     static const s8 kDX[4] = { -45, 45, 45, -45 }, kDZ[4] = { -45, -45, 45, 45 };
-    s16 x = f2i(s->gfxPos[0]), y = f2i(s->gfxPos[1]), z = f2i(s->gfxPos[2]), fy = f2i(s->floorHeight);
+    s16 x = f2i(s->gfxPos[0]), z = f2i(s->gfxPos[2]), fy = f2i(s->floorHeight);
     u8 k;
     for (k = 0; k < 4; k++) {
         to_camera(x + kDX[k], fy + 2, z + kDZ[k]);
@@ -496,13 +606,7 @@ static void draw_mario(const struct MailState *s) {
 #ifndef __SDCC
     gHostLabelNow = 2;
 #endif
-    to_camera(x, y, z);
-    x = sCam[0];
-    y = sCam[1];
-    z = sCam[2];
-    /* sized and placed to cover what the GBA's Mario covers (tools/ladder_gb_check.py measures it) */
-    box(x, y - 15, y + 70, z, 35, V_LEVELS - 1);  /* body */
-    box(x, y + 70, y + 110, z, 28, 7);            /* head */
+    draw_model(pose);
 }
 
 /* ---------- a frame ---------- */
@@ -514,9 +618,13 @@ void view_init(void) {
         sRowMax[r] = 0;
     }
     sLevel = -1;
+    gLevelBank = MR_BANK;
+    lv_copy(0, sBuf, 2);
+    sMNumV = sBuf[0];
+    sMNumT = sBuf[1];
 }
 
-void view_frame(const struct MailState *s) {
+void view_frame(const struct MailState *s, const struct MailPose *pose) {
     u16 i, t, a, b, c;
     u8 k, n, oa, ob, oc, flags;
     s16 zs, horizon;
@@ -532,7 +640,9 @@ void view_frame(const struct MailState *s) {
     sCosY = gSinQ8[(u16) (a + 0x4000 + 32) >> 6];
     sSinP = gSinQ8[(u16) (b + 32) >> 6];
     sCosP = gSinQ8[(u16) (b + 0x4000 + 32) >> 6];
+    RAMBANK(1);
     for (i = 0; i < 256; i++) sBucket[i] = NO_POLY;
+    RAMBANK(0);
 
 #ifdef PROF_NO_VERTS
     return;
@@ -560,6 +670,7 @@ void view_frame(const struct MailState *s) {
 #ifdef PROF_NO_TRIS
     return;
 #endif
+    RAMBANK(1);
     /* every triangle: out of view? facing away? else into its depth bucket */
     for (t = 0; t < sNumTris;) {
         n = sNumTris - t > 16 ? 16 : (u8) (sNumTris - t);
@@ -591,6 +702,7 @@ void view_frame(const struct MailState *s) {
         }
     }
 
+    RAMBANK(0);
     /* background: the sky's 16 bands down the picture; below the horizon its last band goes on */
     horizon = 48 - (s16) (((s32) sSinP << 7) / (sCosP ? sCosP : 1));
     k = 0;
@@ -618,16 +730,20 @@ void view_frame(const struct MailState *s) {
 #endif
     /* far to near */
     for (i = 256; i-- != 0;) {
+        RAMBANK(1);
         t = sBucket[i];
         while (t != NO_POLY) {
+            RAMBANK(0);
             draw_level_tri(t);
+            RAMBANK(1);
             t = sNext[t];
         }
     }
+    RAMBANK(0);
 #ifndef __SDCC
     gHostLabelNow = 2;
 #endif
-    if (!(s->flags & MAIL_FLAG_NO_MARIO)) draw_mario(s);
+    if (!(s->flags & MAIL_FLAG_NO_MARIO)) draw_mario(s, pose);
 }
 
 #ifdef __SDCC
@@ -653,6 +769,12 @@ static u16 self_test(void) {
 #define GBMAIL ((volatile struct Mailbox *) MAILBOX_ADDR_GB)
 /* the state follows the mailbox's 8 words (the compiler cannot take the member's address itself) */
 #define GBMAIL_STATE ((volatile u8 *) (MAILBOX_ADDR_GB + 32))
+
+/* a fresh read of the whole sequence number (a function of its own: inline,
+ * the compiler reuses the bytes it read while waiting) */
+static u32 mail_seq(void) {
+    return GBMAIL->seq;
+}
 
 void main(void) {
     static struct MailState st;
@@ -683,10 +805,15 @@ void main(void) {
     GBMAIL->height = V_H;
     GBMAIL->magic = MAILBOX_MAGIC;
     for (;;) {
-        while (GBMAIL->seq == GBMAIL->ack) {}
-        seq = GBMAIL->seq;
+        /* The bridge writes between two of our instructions, and this CPU reads 32 bits a byte at
+         * a time: a wait on the whole number could leave with half of the old one and half of the
+         * new, acknowledge that, and draw the state a second time (seen: the frames of some state
+         * doubled whenever the number carried into its second byte). So wait on one byte, which
+         * cannot tear, and read the whole number only once it has changed. */
+        while (*(volatile u8 *) (MAILBOX_ADDR_GB + 8) == *(volatile u8 *) (MAILBOX_ADDR_GB + 12)) {}
+        seq = mail_seq();
         for (i = 0; i < sizeof(st); i++) ((u8 *) &st)[i] = GBMAIL_STATE[i];
-        view_frame(&st);
+        view_frame(&st, (const struct MailPose *) (MAILBOX_ADDR_GB + 132));
         vram_blit();
         GBMAIL->ack = seq;
     }

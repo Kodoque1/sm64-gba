@@ -3,7 +3,7 @@
  * emulated ROM is compared with. It reads the levels from the ROM file
  * itself, as the cartridge would, and writes one picture per state.
  *
- *   host_view ROM.gb states.bin OUT_DIR [mail flags]
+ *   host_view ROM.gb states.bin OUT_DIR [mail flags [poses.bin]]
  *
  * Next to each picture NNNNNN.pgm it writes NNNNNN.lab: for every pixel, what
  * drew it (0 background, 1 level, 2 Mario, 3 his shadow). The emulated ROM has no such
@@ -27,7 +27,8 @@ void vram_blit(void) {
 
 int main(int argc, char **argv) {
     struct MailState s;
-    FILE *f, *in;
+    struct MailPose pose;
+    FILE *f, *in, *poses = argc > 5 ? fopen(argv[5], "rb") : NULL;
     long k = 0;
     unsigned flags = argc > 4 ? (unsigned) strtoul(argv[4], NULL, 0) : 0;
     if (argc < 4) {
@@ -47,7 +48,9 @@ int main(int argc, char **argv) {
         char path[512];
         int x, y;
         s.flags |= flags;
-        view_frame(&s);
+        memset(&pose, 0, sizeof(pose));
+        if (poses != NULL && fread(&pose, sizeof(pose), 1, poses) != 1) memset(&pose, 0, sizeof(pose));
+        view_frame(&s, &pose);
         snprintf(path, sizeof(path), "%s/%06ld.pgm", argv[3], k++);
         f = fopen(path, "wb");
         if (f == NULL) return 1;

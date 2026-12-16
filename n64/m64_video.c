@@ -27,6 +27,8 @@ static void *sFwd; /* the plugin that draws, if any */
 
 EXPORT void CALL ladder_video_hook(void (*hook)(unsigned char *rdram)) { sHook = hook; }
 EXPORT void CALL ladder_video_drawn_hook(void (*hook)(void)) { sDrawnHook = hook; }
+/* the graphics task's header is in the signal processor's data memory */
+EXPORT unsigned char *CALL ladder_video_dmem(void) { return sGfx.DMEM; }
 
 EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle core, void *context, void (*debug)(void *, int, const char *)) {
     const char *path = getenv("LADDER_VIDEO_FORWARD");
