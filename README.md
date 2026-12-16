@@ -666,6 +666,18 @@ use at most 5,422 nodes and 1,067 surfaces. The collision cache adds 45 KB
 16 KB to 64 bytes). A full port would size the pools per level, keeping
 headroom for object surfaces, which frees about 70 KB.
 
+## The view ROM (for the ladder)
+
+A second project is built on this one,
+[sm64-ladder](https://github.com/Kodoque1/sm64-ladder): the same moment of
+the game drawn by a line of Nintendo consoles at once, with the game itself
+running on an N64 emulator. Its GBA rung is this repository's renderer with
+nothing moving Mario: a view ROM that only draws the state it is handed
+through a mailbox in work RAM (`demo/mailbox.h`, `make view`), checked
+picture for picture against the demo (`make view-check`). `gba/mgba_runner.c`
+can record the demo's states and play a state stream into the view ROM
+(`--mail-record`, `--mail-play`, `--mail-index`, `--mail-flags`).
+
 ## Suggested next steps
 
 1. **Objects.** The decomp's object system on top of the same harness:

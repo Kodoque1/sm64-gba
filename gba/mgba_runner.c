@@ -22,6 +22,24 @@
  *   --dirty SEED      fill memory with pseudo-random bytes before boot
  *   --sram FILE       the bench ROM: run until its record in save RAM is
  *                     complete (demo/bench.h), then write the save RAM to FILE
+ *
+ * The mailbox (demo/mailbox.h):
+ *   --mail-record FILE  the full demo: append the state of every frame it
+ *                       shows to FILE (one struct MailState each)
+ *   --mail-play FILE    the view ROM: hand it the states in FILE one by one,
+ *                       each as soon as the previous one is on screen; ends
+ *                       after the last. Prints "state vblanks cycles" lines.
+ *   --mail-hash FILE    with either: one line per state, "index hash" of the
+ *                       picture that shows it
+ *   --mail-capture DIR  with either: that picture as DIR/NNNNNN.ppm
+ *   --mail-flags N      with --mail-play: set these MAIL_FLAG_* bits in every
+ *                       state (1: draw the scene without Mario)
+ *   --mail-index DIR    with --mail-play: what the view ROM drew for each
+ *                       state, before the screen scales and colours it, as
+ *                       DIR/NNNNNN.idx: "width height\n", then width * height
+ *                       palette indices, then the 256 palette entries (16 bits
+ *                       each, little endian). The index says what a pixel is:
+ *                       sky, level (and how far), Mario, shadow.
  */
 #include <mgba/core/core.h>
 #include <mgba/core/config.h>
@@ -29,11 +47,13 @@
 #include <mgba/core/timing.h>
 #include <mgba/internal/arm/arm.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "bench.h"
+#include "mailbox.h"
 
 static int sDone;
 
@@ -246,6 +266,50 @@ static uint32_t video_hash(const color_t *video, unsigned w, unsigned h) {
     return hash;
 }
 
+/* ---------- the mailbox ---------- */
+
+static uint32_t mail_get(struct mCore *core, unsigned ofs) {
+    return (uint32_t) core->rawRead32(core, MAILBOX_ADDR + ofs, -1);
+}
+
+static void mail_read_state(struct mCore *core, struct MailState *s) {
+    uint32_t *w = (uint32_t *) s;
+    unsigned k;
+    for (k = 0; k < sizeof(*s) / 4; k++) {
+        w[k] = mail_get(core, (unsigned) offsetof(struct Mailbox, s) + 4 * k);
+    }
+}
+
+static void mail_write_state(struct mCore *core, const struct MailState *s) {
+    const uint32_t *w = (const uint32_t *) s;
+    unsigned k;
+    for (k = 0; k < sizeof(*s) / 4; k++) {
+        core->rawWrite32(core, MAILBOX_ADDR + (unsigned) offsetof(struct Mailbox, s) + 4 * k, -1, w[k]);
+    }
+}
+
+/* The page on screen, as the view ROM drew it: palette indices at the size it rendered. */
+static void write_index(struct mCore *core, const char *dir, long count) {
+    char path[512];
+    FILE *f;
+    unsigned w = mail_get(core, offsetof(struct Mailbox, width)), h = mail_get(core, offsetof(struct Mailbox, height));
+    uint32_t page = (core->rawRead16(core, 0x04000000, -1) & 0x10) ? 0x0600A000 : 0x06000000;
+    unsigned x, y, k;
+    snprintf(path, sizeof(path), "%s/%06ld.idx", dir, count);
+    f = fopen(path, "wb");
+    if (f == NULL || w == 0 || w > 240 || h == 0 || h > 160) return;
+    fprintf(f, "%u %u\n", w, h);
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) fputc((int) core->rawRead8(core, page + y * 240 + x, -1), f);
+    }
+    for (k = 0; k < 256; k++) {
+        unsigned c = (unsigned) core->rawRead16(core, 0x05000000 + 2 * k, -1);
+        fputc((int) (c & 0xFF), f);
+        fputc((int) (c >> 8), f);
+    }
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     static struct mLogger logger = { .log = on_log };
     struct mCore *core;
@@ -258,6 +322,13 @@ int main(int argc, char **argv) {
     const char *sramPath = NULL;
     FILE *hashFile = NULL;
     long dirtySeed = -1;
+    const char *mailRecord = NULL, *mailPlay = NULL, *mailCapture = NULL, *mailIndex = NULL;
+    FILE *mailFile = NULL, *mailHash = NULL;
+    uint32_t mailSeq = 0;
+    long mailCount = 0, mailWait = 0;
+    struct MailState mailState;
+    int mailPending = 0, mailEnd = 0;
+    unsigned mailFlags = 0;
     int i;
 
     if (argc < 2) {
@@ -282,6 +353,22 @@ int main(int argc, char **argv) {
             dirtySeed = atol(argv[++i]);
         } else if (strcmp(argv[i], "--sram") == 0 && i + 1 < argc) {
             sramPath = argv[++i];
+        } else if (strcmp(argv[i], "--mail-record") == 0 && i + 1 < argc) {
+            mailRecord = argv[++i];
+        } else if (strcmp(argv[i], "--mail-play") == 0 && i + 1 < argc) {
+            mailPlay = argv[++i];
+        } else if (strcmp(argv[i], "--mail-capture") == 0 && i + 1 < argc) {
+            mailCapture = argv[++i];
+        } else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) {
+            mailFlags = (unsigned) atol(argv[++i]);
+        } else if (strcmp(argv[i], "--mail-index") == 0 && i + 1 < argc) {
+            mailIndex = argv[++i];
+        } else if (strcmp(argv[i], "--mail-hash") == 0 && i + 1 < argc) {
+            mailHash = fopen(argv[++i], "w");
+            if (mailHash == NULL) {
+                fprintf(stderr, "mgba_runner: cannot write %s\n", argv[i]);
+                return 2;
+            }
         } else {
             maxFrames = atol(argv[i]);
         }
@@ -329,12 +416,64 @@ int main(int argc, char **argv) {
         mTimingSchedule(core->timing, &sProfEvent, sProfPeriod);
     }
 
-    while (!sDone && frames < maxFrames) {
+    if (mailRecord != NULL || mailPlay != NULL) {
+        mailFile = fopen(mailRecord != NULL ? mailRecord : mailPlay, mailRecord != NULL ? "wb" : "rb");
+        if (mailFile == NULL) {
+            fprintf(stderr, "mgba_runner: cannot open %s\n", mailRecord != NULL ? mailRecord : mailPlay);
+            return 2;
+        }
+    }
+
+    while (!sDone && frames < maxFrames && !mailEnd) {
         if (sNumKeyRanges > 0) {
             core->setKeys(core, keys_for_frame(frames));
         }
+        /* the view ROM: once it has started and shown the previous state, hand it the next one */
+        if (mailPlay != NULL && !mailPending && mail_get(core, offsetof(struct Mailbox, magic)) == MAILBOX_MAGIC) {
+            if (mail_get(core, offsetof(struct Mailbox, role)) != MAIL_ROLE_VIEW) {
+                fprintf(stderr, "mgba_runner: --mail-play needs the view ROM\n");
+                return 2;
+            }
+            if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
+                mailState.flags |= mailFlags;
+                mail_write_state(core, &mailState);
+                core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, ++mailSeq);
+                mailPending = 1;
+                mailWait = 0;
+            } else {
+                mailEnd = 1;
+                continue;
+            }
+        }
         core->runFrame(core);
         sFrameCounter++;
+        /* A flip happens at the start of a frame's VBlank and the ROM signs
+         * it right after, so the picture this runFrame produced is the one
+         * of the state just signed. */
+        if (mailRecord != NULL && mail_get(core, offsetof(struct Mailbox, magic)) == MAILBOX_MAGIC
+            && mail_get(core, offsetof(struct Mailbox, seq)) != mailSeq) {
+            mailSeq = mail_get(core, offsetof(struct Mailbox, seq));
+            mail_read_state(core, &mailState);
+            fwrite(&mailState, sizeof(mailState), 1, mailFile);
+            if (mailHash != NULL) fprintf(mailHash, "%ld %08x\n", mailCount, video_hash(video, width, height));
+            if (mailCapture != NULL) write_ppm(mailCapture, mailCount, video, width, height);
+            mailCount++;
+        }
+        if (mailPending) {
+            mailWait++;
+            if (mail_get(core, offsetof(struct Mailbox, ack)) == mailSeq) {
+                printf("%ld %u %u\n", mailCount, mail_get(core, offsetof(struct Mailbox, vblanks)),
+                       mail_get(core, offsetof(struct Mailbox, renderCycles)));
+                if (mailHash != NULL) fprintf(mailHash, "%ld %08x\n", mailCount, video_hash(video, width, height));
+                if (mailCapture != NULL) write_ppm(mailCapture, mailCount, video, width, height);
+                if (mailIndex != NULL) write_index(core, mailIndex, mailCount);
+                mailCount++;
+                mailPending = 0;
+            } else if (mailWait > 1200) {
+                fprintf(stderr, "mgba_runner: state %ld not shown after %ld frames\n", mailCount, mailWait);
+                return 3;
+            }
+        }
         if (captureDir != NULL && frames % captureEvery == 0) {
             write_ppm(captureDir, frames, video, width, height);
         }
@@ -349,6 +488,12 @@ int main(int argc, char **argv) {
     }
     if (hashFile != NULL) {
         fclose(hashFile);
+    }
+    if (mailHash != NULL) fclose(mailHash);
+    if (mailFile != NULL) fclose(mailFile);
+    if (mailRecord != NULL || mailPlay != NULL) {
+        fprintf(stderr, "mgba_runner: %ld states %s\n", mailCount, mailRecord != NULL ? "recorded" : "shown");
+        sDone = mailRecord != NULL || mailEnd;
     }
     if (sramPath != NULL) {
         sDone = bench_done(core, sramPath);
