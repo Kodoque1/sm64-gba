@@ -553,27 +553,32 @@ ladder-gba: ladder-states build/demo/sm64view.gba build/mgba_runner
 	ffmpeg -loglevel error -y -framerate 30 -i build/n64/gba_frames/%06d.ppm \
 	    -vf "scale=720:480:flags=neighbor" -c:v libx264 -pix_fmt yuv420p -crf 18 build/n64/gba.mp4
 
-# The router, first version (tools/ladder_route.py): one picture made of
-# pixels from both consoles. Each console draws the same states twice, with
-# and without Mario; the N64's pictures come from a stock video plugin on
-# software OpenGL (needs xvfb, mupen64plus-video-rice). Not drawing Mario must
-# not change the game: the two N64 runs have to write the same states.
+# The router (tools/ladder_route.py): one picture made of pixels from both
+# consoles, split by a distance from the camera that sweeps in and out. Each
+# console draws the same states twice, with and without Mario; the N64's
+# pictures and depth come from a stock video plugin on software OpenGL (needs
+# xvfb, mupen64plus-video-rice). Not drawing Mario must not change the game:
+# the two N64 runs have to write the same states. The depth is checked against
+# the colour pictures and against the states before it is used.
 XVFB := xvfb-run -a -s "-screen 0 800x600x24" env LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIODRIVER=dummy
 ladder-route: ladder-states build/demo/sm64view.gba build/mgba_runner
-	rm -rf build/n64/n64_a build/n64/n64_b build/n64/gba_g build/n64/gba_h
-	mkdir -p build/n64/n64_a build/n64/n64_b build/n64/gba_g build/n64/gba_h
+	rm -rf build/n64/n64_a build/n64/n64_b build/n64/z_a build/n64/z_b build/n64/gba_g build/n64/gba_h build/n64/route
+	mkdir -p build/n64/n64_a build/n64/n64_b build/n64/z_a build/n64/z_b build/n64/gba_g build/n64/gba_h
 	$(XVFB) ./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states_a.bin \
-	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --shots build/n64/n64_a
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --shots build/n64/n64_a --depth build/n64/z_a
 	$(XVFB) ./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states_b.bin \
-	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --no-mario --shots build/n64/n64_b
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --no-mario --shots build/n64/n64_b --depth build/n64/z_b
 	cmp build/n64/states.bin build/n64/states_a.bin
 	cmp build/n64/states.bin build/n64/states_b.bin
 	./build/mgba_runner build/demo/sm64view.gba --frames 400000 --mail-play build/n64/states.bin \
 	    --mail-index build/n64/gba_g > build/n64/gba_g.txt
 	./build/mgba_runner build/demo/sm64view.gba --frames 400000 --mail-play build/n64/states.bin \
 	    --mail-flags 1 --mail-index build/n64/gba_h > build/n64/gba_h.txt
-	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b --gba build/n64/gba_g \
-	    --gba-nomario build/n64/gba_h --states build/n64/states.bin --out build/n64/route \
+	$(PYTHON) tools/ladder_depth_check.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
+	    --depth build/n64/z_a --depth-nomario build/n64/z_b --states build/n64/states.bin
+	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
+	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
+	    --states build/n64/states.bin --out build/n64/route $(if $(DITHER),--dither $(DITHER),) \
 	    --stills build/n64/route_stills.jpg --video build/n64/route.mp4
 
 # ---------- bench ----------

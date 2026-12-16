@@ -65,3 +65,48 @@ def classes(screen_idx):
 
 def load_rgb(path):
     return np.asarray(Image.open(path).convert("RGB"))
+
+
+# ---------- the N64's depth (m64_runner --depth) ----------
+
+# near and far planes of each level's camera, from its geo layout in the decompilation
+# (GEO_CAMERA_FRUSTUM_WITH_FUNC(45, near, far, ...)); index = MailState.level
+LEVEL_PLANES = {0: (100.0, 30000.0), 1: (100.0, 12800.0), 2: (100.0, 12800.0), 3: (100.0, 20000.0)}
+STATE_BYTES = 100
+
+
+def load_depth(path):
+    """window depth per pixel, top row first: 0 at the near plane, 1 at the far plane or where nothing was drawn"""
+    raw = open(path, "rb").read()
+    a = raw.index(b"\n") + 1
+    e = raw.index(b"\n", a) + 1
+    w, h = map(int, raw[a:e].split())
+    return np.frombuffer(raw, "<f4", w * h, e).reshape(h, w)
+
+
+def depth_to_distance(z, level):
+    """distance along the view direction, in the game's units; infinite where nothing was drawn"""
+    near, far = LEVEL_PLANES[level]
+    with np.errstate(divide="ignore"):
+        d = far * near / (far - z.astype(np.float64) * (far - near))
+    return np.where(z >= 1.0, np.inf, d)
+
+
+def load_states(path):
+    """the fields of each state the picture tools need"""
+    import struct
+    raw = open(path, "rb").read()
+    out = []
+    for k in range(len(raw) // STATE_BYTES):
+        b = raw[STATE_BYTES * k:STATE_BYTES * (k + 1)]
+        w, f = struct.unpack("<25i", b), struct.unpack("<25f", b)
+        out.append(dict(level=w[0], gfx_pos=f[10:13], cam=w[19:22], cam_yaw=w[22] & 0xFFFF, cam_pitch=w[23] & 0xFFFF))
+    return out
+
+
+def view_distance(state, point):
+    """distance of a point of the world from the camera, along the view direction"""
+    y = state["cam_yaw"] * math.pi / 32768
+    p = ((state["cam_pitch"] + 32768) % 65536 - 32768) * math.pi / 32768
+    f = (-math.cos(p) * math.sin(y), -math.sin(p), -math.cos(p) * math.cos(y))
+    return sum((point[i] - state["cam"][i]) * f[i] for i in range(3))

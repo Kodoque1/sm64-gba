@@ -18,6 +18,8 @@
  *   --shots DIR  also draw the game (a stock video plugin, software OpenGL:
  *                run under xvfb-run) and write the picture that shows each
  *                state as DIR/NNNNNN.ppm, numbered like the states
+ *   --depth DIR  with --shots: also write each state's depth picture as
+ *                DIR/NNNNNN.z (header "Z1\nW H\n", then W*H floats)
  *   --no-mario   the game does not draw Mario (his model's scale is set to
  *                zero and his shadow made transparent; the simulation is not
  *                touched: the states are the same)
@@ -154,7 +156,9 @@ static void load_keys(const char *path) {
 static FILE *sStates, *sLog;
 static long sFrame, sMaxFrames = 3000, sWritten;
 static unsigned sVi; /* video interrupts so far (60 a second): the emulator's own frame count */
-static const char *sShots;
+static const char *sShots, *sDepth;
+static long sDepthState = -1; /* the state whose display list is being drawn */
+static void (*sGlReadPixels)(int, int, int, int, unsigned, unsigned, void *);
 static int sNoMario, sNoHud;
 static long sShotState = -1; /* the state whose picture comes next */
 static unsigned sShotVi;
@@ -184,6 +188,34 @@ static void on_vi(unsigned int index) {
         }
         sShotState = -1;
     }
+}
+
+/* Right after the video plugin has drawn a state's display list its depth
+ * buffer holds that frame and nothing else: the game clears it at the start
+ * of each list. Stored top row first, as the plugin's window depth (0 near
+ * plane, 1 far plane or nothing drawn); tools/ladder_common.py turns it into
+ * a distance. */
+static void on_drawn(void) {
+    static float *buf;
+    int size = 0, w, h, y;
+    char path[512];
+    FILE *f;
+    if (sDepth == NULL || sDepthState < 0 || sGlReadPixels == NULL) return;
+    sCoreDoCommand(M64CMD_CORE_STATE_QUERY, M64CORE_VIDEO_SIZE, &size);
+    w = (size >> 16) & 0xFFFF;
+    h = size & 0xFFFF;
+    if (w > 0 && h > 0) {
+        if (buf == NULL) buf = malloc((size_t) w * h * sizeof(float));
+        sGlReadPixels(0, 0, w, h, 0x1902 /* GL_DEPTH_COMPONENT */, 0x1406 /* GL_FLOAT */, buf);
+        snprintf(path, sizeof(path), "%s/%06ld.z", sDepth, sDepthState);
+        f = fopen(path, "wb");
+        if (f != NULL) {
+            fprintf(f, "Z1\n%d %d\n", w, h);
+            for (y = h - 1; y >= 0; y--) fwrite(buf + (size_t) y * w, sizeof(float), (size_t) w, f);
+            fclose(f);
+        }
+    }
+    sDepthState = -1;
 }
 
 static void w16(uint32_t a, uint16_t v) { memcpy(sRdram + ((a & 0x7FFFFE) ^ 2), &v, 2); }
@@ -249,6 +281,7 @@ static void on_display_list(unsigned char *rdram) {
         s.camPitch = (uint32_t) (int) lrintf(atan2f(dy, hd) * (32768.0f / 3.14159265f)) & 0xFFFF;
         fwrite(&s, sizeof(s), 1, sStates);
         sShotState = sWritten;
+        sDepthState = sWritten;
         sShotVi = sVi;
         sWritten++;
         wrote = 1;
@@ -335,6 +368,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--plugins") == 0 && i + 2 < argc) { videoPath = argv[++i]; inputPath = argv[++i]; }
         else if (strcmp(argv[i], "--interpreter") == 0) emuMode = 0;
         else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) sShots = argv[++i];
+        else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) sDepth = argv[++i];
         else if (strcmp(argv[i], "--no-mario") == 0) sNoMario = 1;
         else if (strcmp(argv[i], "--no-hud") == 0) sNoHud = 1;
         else if (strcmp(argv[i], "--verbose") == 0) sVerbose = 1;
@@ -408,6 +442,10 @@ int main(int argc, char **argv) {
     ((PluginStartupFn) must_sym(input, "PluginStartup"))(core, "input", on_debug);
     ((PluginStartupFn) must_sym(rsp, "PluginStartup"))(core, "rsp", on_debug);
     ((void (*)(void (*)(unsigned char *))) must_sym(video, "ladder_video_hook"))(on_display_list);
+    if (sDepth != NULL) {
+        sGlReadPixels = (void (*)(int, int, int, int, unsigned, unsigned, void *)) must_sym(must_open("libGL.so.1"), "glReadPixels");
+        ((void (*)(void (*)(void))) must_sym(video, "ladder_video_drawn_hook"))(on_drawn);
+    }
     sInputSet = (void (*)(uint32_t)) must_sym(input, "ladder_input_set");
     {
         CoreAttachPluginFn attach = (CoreAttachPluginFn) must_sym(core, "CoreAttachPlugin");

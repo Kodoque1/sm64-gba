@@ -136,6 +136,44 @@ and the GBA emulator's picture of the same moment.
   far level; plus the near level (the N64's Mario in the GBA's world); all
   GBA; then only Mario from the GBA in the N64's world.
 
+### The router, second version: a frontier that moves (same target)
+
+The six stages above are cuts. The owner asked for the handover to be
+continuous, so the frontier is now a distance from the camera: whatever is
+farther is the GBA's, whatever is nearer is the N64's, and the distance sweeps
+from beyond the far plane to the camera and back (evenly in the logarithm of
+distance, 5.2 s each way). The stages remain as `ladder_route.py --steps`.
+
+- **Where the distance comes from**: the N64 emulator's depth buffer, read
+  with `glReadPixels` right after the stock plugin has drawn a state's display
+  list (`m64_runner --depth`, a second hook in our plugin). The game clears
+  its depth at the start of every list, so the buffer holds that frame only.
+  Window depth becomes a distance with the level's near and far planes, taken
+  from its geo layout (`LEVEL_PLANES` in `tools/ladder_common.py`).
+- **Checked before use** (`tools/ladder_depth_check.py`, part of the target),
+  on the 1552 states where Mario is on screen:
+  - same moment as the colour picture: Mario's silhouette in depth (run with
+    him against run without) lies 97.2% inside his silhouette in colour for
+    the same state, 84.2% and 84.1% for the states before and after;
+  - right distance: on Mario, distance from depth over the distance the
+    state gives from camera to Mario: median 0.985, 5% to 95% 0.966 to 1.020
+    (the depth sees his near side, the state his middle).
+  The colour silhouette fails during fades between levels (states 599 to 607:
+  everything is black); the depth one does not, so the router uses both.
+- **One label for both consoles**: the mask is the N64's, at the N64's
+  resolution. That removed the jagged edge the first version had where the
+  GBA's sky met N64 geometry. The GBA's picture is still its own: where its
+  silhouettes differ from the N64's by a few pixels, that shows inside its
+  side of the frontier.
+- **Mario** changes console as a whole, when the frontier passes the median
+  distance of his pixels. So does nothing else yet: the GBA draws no objects.
+- **`--dither W`** (`make ladder-route DITHER=0.5`): the frontier becomes a
+  band W octaves of distance wide in which the two consoles alternate in a
+  4 x 4 ordered pattern whose cells are the GBA's pixels. Each pixel is still
+  one console's. A wall facing the camera then dissolves instead of flipping.
+- The sky is at no distance, so it changes hands in one frame when the
+  frontier leaves the far plane (or dissolves over the band with `--dither`).
+
 Seen in the pictures, not fixed: the N64's HUD is cut wherever the GBA owns
 the pixel behind it (the HUD is not a class yet; `--no-hud` removes only part
 of it); objects, coins and water exist only on the N64 and vanish with the
@@ -144,10 +182,10 @@ have not explained (model difference or registration).
 
 ## What does not exist yet
 
-- **Labels from the N64 side** (which of its pixels are sky, level, object):
-  they need our own reading of the game's display lists.
-- **Finer ownership**: per object, per triangle or by continuous distance
-  instead of four bands.
+- **Labels from the N64 side beyond distance** (which of its pixels are sky,
+  level, which object): they need our own reading of the game's display lists.
+- **Ownership per object**: the N64's objects (trees, coins, snowmen) vanish
+  when the frontier passes them, because the GBA draws none.
 - **A check of the bridge.** Nothing compares the two consoles automatically.
   A candidate: Mario's screen position in both pictures.
 - **Other moments of the game.** Only the game's own demos have been run. The

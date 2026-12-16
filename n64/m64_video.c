@@ -6,7 +6,8 @@
  * By itself it draws nothing and tells the game the list has been drawn.
  * With LADDER_VIDEO_FORWARD=/path/to/a/video/plugin.so in the environment it
  * passes every call on to that plugin, which draws the game's real picture;
- * the hook still runs first.
+ * the hook still runs first, and a second hook runs right after that plugin
+ * has drawn the list (its depth buffer then holds exactly this frame).
  */
 #include <dlfcn.h>
 #include <stdint.h>
@@ -19,11 +20,13 @@
 
 static GFX_INFO sGfx;
 static void (*sHook)(unsigned char *rdram);
+static void (*sDrawnHook)(void);
 static void *sFwd; /* the plugin that draws, if any */
 
 #define FWD(name) (sFwd ? dlsym(sFwd, name) : NULL)
 
 EXPORT void CALL ladder_video_hook(void (*hook)(unsigned char *rdram)) { sHook = hook; }
+EXPORT void CALL ladder_video_drawn_hook(void (*hook)(void)) { sDrawnHook = hook; }
 
 EXPORT m64p_error CALL PluginStartup(m64p_dynlib_handle core, void *context, void (*debug)(void *, int, const char *)) {
     const char *path = getenv("LADDER_VIDEO_FORWARD");
@@ -64,6 +67,7 @@ EXPORT void CALL ProcessDList(void) {
     if (sHook) sHook(sGfx.RDRAM);
     if (f) {
         f();
+        if (sDrawnHook) sDrawnHook();
         return;
     }
     *sGfx.MI_INTR_REG |= 0x20; /* the graphics chip has finished the list */
