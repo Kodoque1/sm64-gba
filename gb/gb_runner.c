@@ -3,6 +3,11 @@
  * writes the picture the Game Boy shows for each state.
  *
  *   gb_runner ROM.gb --mail-play states.bin --out DIR [--mail-flags N] [--max-frames N]
+ *             [--profile FILE --profile-state K]
+ *
+ * --profile: state K is run one instruction at a time and FILE gets, for
+ * every address, how many instructions ran there (tools/gb_profile.py turns
+ * that into a table by function).
  *
  * For each state: write it into the mailbox, raise seq, run frames until the
  * ROM answers with ack, run one more full frame, and keep what is on the
@@ -14,6 +19,7 @@
 #include <mgba/core/core.h>
 #include <mgba/core/config.h>
 #include <mgba/core/log.h>
+#include <mgba/internal/sm83/sm83.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -42,7 +48,9 @@ int main(int argc, char **argv) {
     struct mCore *core;
     const char *play = NULL, *out = NULL;
     unsigned width, height, flags = 0;
-    long maxFrames = 4000, k = 0, total = 0, worst = 0, mismatched = 0;
+    long maxFrames = 4000, k = 0, total = 0, worst = 0, mismatched = 0, profState = 0;
+    const char *profile = NULL;
+    static uint32_t hist[0x10000];
     color_t *video;
     struct MailState s;
     FILE *in;
@@ -53,6 +61,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out = argv[++i];
         else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) flags = (unsigned) strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--max-frames") == 0 && i + 1 < argc) maxFrames = atol(argv[++i]);
+        else if (strcmp(argv[i], "--profile") == 0 && i + 1 < argc) profile = argv[++i];
+        else if (strcmp(argv[i], "--profile-state") == 0 && i + 1 < argc) profState = atol(argv[++i]);
     }
     if (argc < 2 || play == NULL || out == NULL) {
         fprintf(stderr, "usage: gb_runner ROM.gb --mail-play states.bin --out DIR [--mail-flags N] [--max-frames N]\n");
@@ -76,9 +86,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     core->reset(core);
-    for (i = 0; i < 600 && rd32(core, MAILBOX_ADDR_GB) != MAILBOX_MAGIC; i++) core->runFrame(core);
+    for (i = 0; i < 3000 && rd32(core, MAILBOX_ADDR_GB) != MAILBOX_MAGIC; i++) core->runFrame(core); /* its self-test takes a few seconds */
     if (rd32(core, MAILBOX_ADDR_GB) != MAILBOX_MAGIC) {
         fprintf(stderr, "gb_runner: the ROM did not set up its mailbox\n");
+        return 1;
+    }
+    if (rd32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, renderCycles)) != 0) {
+        fprintf(stderr, "gb_runner: the ROM's assembly disagrees with its C in %u of its self-test cases\n",
+                (unsigned) rd32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, renderCycles)));
         return 1;
     }
     in = fopen(play, "rb");
@@ -93,6 +108,22 @@ int main(int argc, char **argv) {
         s.flags |= flags;
         for (i = 0; i < (int) (sizeof(s) / 4); i++) wr32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, s) + 4 * i, w[i]);
         wr32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, seq), seq);
+        if (profile != NULL && k == profState) {
+            struct SM83Core *cpu = core->cpu;
+            unsigned long steps = 0;
+            FILE *pf;
+            while (rd32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, ack)) != seq && steps < 400000000UL) {
+                hist[cpu->pc]++;
+                core->step(core);
+                steps++;
+            }
+            pf = fopen(profile, "wb");
+            if (pf != NULL) {
+                fwrite(hist, sizeof(hist), 1, pf);
+                fclose(pf);
+            }
+            fprintf(stderr, "gb_runner: state %ld profiled, %lu instructions\n", k, steps);
+        }
         while (rd32(core, MAILBOX_ADDR_GB + offsetof(struct Mailbox, ack)) != seq) {
             core->runFrame(core);
             if (++frames > maxFrames) {
@@ -119,6 +150,7 @@ int main(int argc, char **argv) {
         fclose(f);
         mismatched += wrong != 0;
         printf("%ld %ld\n", k, frames);
+        if (profile != NULL && k == profState) break; /* a profiling run ends with its state */
         total += frames;
         if (frames > worst) worst = frames;
         k++;

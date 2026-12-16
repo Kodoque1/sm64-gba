@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: view view-check ladder-states ladder-gba ladder-route ladder-route3 gb-view all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check ladder-states ladder-gba ladder-route ladder-route3 gb-view gb-profile all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -587,7 +587,7 @@ ladder-route: ladder-states build/demo/sm64view.gba build/mgba_runner
 # (make import ROM=...); `make gb-check ROM=... MAP=...` plays the N64's
 # states to it in an emulator and compares with the same C built for the host.
 GB_CC := sdcc -msm83 --opt-code-speed --max-allocs-per-node 20000 -Idemo -Igb
-GB_RELS := build/gb/crt0.rel build/gb/home.rel build/gb/view.rel build/gb/tables.rel
+GB_RELS := build/gb/crt0.rel build/gb/home.rel build/gb/view.rel build/gb/fast.rel build/gb/tables.rel
 
 build/gb:
 	mkdir -p $@
@@ -622,6 +622,21 @@ build/gb/gb_runner: gb/gb_runner.c demo/mailbox.h | build/gb
 	$(HOST_CC) -O2 -Wall -Idemo gb/gb_runner.c -lmgba -o $@
 
 gb-view: build/gb/sm64view.gb
+
+# Where a picture's time goes: one state run an instruction at a time, counted
+# by function (a build with every function global, so the map names them).
+GB_PROFILE_STATE ?= 20
+gb-profile: build/gb/sm64view.gb build/gb/gb_runner
+	mkdir -p build/gb/prof
+	$(GB_CC) -Dstatic= -c gb/view.c -o build/gb/prof/view.rel
+	$(GB_CC) -Dstatic= -c gb/fast.c -o build/gb/prof/fast.rel
+	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC0A0 -o build/gb/prof/view.ihx \
+	    build/gb/crt0.rel build/gb/home.rel build/gb/prof/view.rel build/gb/prof/fast.rel build/gb/tables.rel
+	makebin -Z -yt 0x1A -yo 8 -ya 1 build/gb/prof/view.ihx build/gb/prof/code.gb
+	./build/gb/gb_pack pack build/gb/prof/code.gb build/gb/prof/view.gb > /dev/null
+	./build/gb/gb_runner build/gb/prof/view.gb --mail-play build/n64/states.bin --out build/gb/prof \
+	    --max-frames 20000 --profile build/gb/prof/hist.bin --profile-state $(GB_PROFILE_STATE) > /dev/null
+	$(PYTHON) tools/gb_profile.py build/gb/prof/hist.bin build/gb/prof/view.map
 
 # Three consoles in one picture: after `make ladder-route`, the Game Boy draws
 # the same states twice (with and without Mario; about a quarter of an hour:

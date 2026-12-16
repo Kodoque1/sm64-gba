@@ -50,7 +50,7 @@ static u16 sBucket[256];
 
 /* per-frame vertex cache */
 static u8 sSX[V_MAX_VERTS], sSY[V_MAX_VERTS], sOC[V_MAX_VERTS];
-static s16 sVZ[V_MAX_VERTS];
+static s16 sVX[V_MAX_VERTS], sVY[V_MAX_VERTS], sVZ[V_MAX_VERTS];
 
 static u8 sLut[192], sSky[16];
 static u16 sNumVerts, sNumTris, sTriOfs;
@@ -67,9 +67,29 @@ static u8 *sIF, *sOF;
 
 static const u8 kLeftMask[8] = { 0xFF, 0x7F, 0x3F, 0x1F, 0x0F, 0x07, 0x03, 0x01 };
 static const u8 kRightMask[8] = { 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFF };
+static const u16 kColumn[V_COLS] = { 0, 192, 384, 576, 768, 960, 1152, 1344, 1536, 1728,
+                                     1920, 2112, 2304, 2496, 2688, 2880, 3072, 3264, 3456, 3648 };
+
+/* ---------- arithmetic ----------
+ * The C below is what the host build runs. The ROM runs gb/fast.c's
+ * assembly for the same operations and checks it against this C at boot. */
+
+static u16 mul8_c(u8 a, u8 b) {
+    return (u16) a * b;
+}
+
+/* a * 65536 / b for a < b */
+static u16 udivf_c(u16 a, u16 b) {
+    return (u16) (((u32) a << 16) / b);
+}
+
+/* the upper half of a * b */
+static u16 umulhi_c(u16 a, u16 b) {
+    return (u16) (((u32) a * b) >> 16);
+}
 
 /* (a * q) >> 8 for q = a sine times 256, in [-256, 256]; rounds toward zero */
-static s16 mulq8(s16 a, s16 q) {
+static s16 mulq8_c(s16 a, s16 q) {
     u8 neg = 0;
     u16 r;
     if (q < 0) {
@@ -89,13 +109,75 @@ static s16 mulq8(s16 a, s16 q) {
     return neg ? -(s16) r : (s16) r;
 }
 
+/* n * 128 / d for n < d, to the nearest whole number (8 steps, then halved) */
+static u8 udiv7_c(u16 n, u16 d) {
+    u8 q = 0, i;
+    if (n >= d) return 127;
+    for (i = 0; i < 8; i++) {
+        n <<= 1;
+        q <<= 1;
+        if (n >= d) {
+            n -= d;
+            q |= 1;
+        }
+    }
+    return (u8) (((u16) q + 1) >> 1);
+}
+
+#ifdef __SDCC
+extern s16 gMA, gMQ, gMR;
+extern u16 gDN, gDD, gFA, gFB, gFR, gM8R;
+extern u8 gDQ, gM8A, gM8B;
+void mul8_asm(void);
+void mulq8_asm(void);
+void udiv7_asm(void);
+void udivf_asm(void);
+void umulhi_asm(void);
+#define MUL8(a, b) (gM8A = (a), gM8B = (b), mul8_asm(), gM8R)
+#define MULQ8(a, q) (gMA = (a), gMQ = (q), mulq8_asm(), gMR)
+#define UDIV7(n, d) (gDN = (n), gDD = (d), udiv7_asm(), gDQ)
+#define UDIVF(a, b) (gFA = (a), gFB = (b), udivf_asm(), gFR)
+#define UMULHI(a, b) (gFA = (a), gFB = (b), umulhi_asm(), gFR)
+#else
+#define MUL8 mul8_c
+#define MULQ8 mulq8_c
+#define UDIV7 udiv7_c
+#define UDIVF udivf_c
+#define UMULHI umulhi_c
+#endif
+
+/* a * b for small whole numbers (pixel differences) */
+static s16 smul(s16 a, s16 b) {
+    u8 neg = 0;
+    u16 r;
+    if (a < 0) {
+        a = -a;
+        neg = 1;
+    }
+    if (b < 0) {
+        b = -b;
+        neg ^= 1;
+    }
+    r = MUL8((u8) a, (u8) b);
+    return neg ? -(s16) r : (s16) r;
+}
+
 /* world -> camera space: x right, y up, z forward (as the GBA view) */
 static void to_camera(s16 x, s16 y, s16 z) {
     s16 dx = x - sCamX, dy = y - sCamY, dz = z - sCamZ;
-    s16 zf = -(mulq8(dx, sSinY) + mulq8(dz, sCosY));
-    sCam[0] = mulq8(dx, sCosY) - mulq8(dz, sSinY);
-    sCam[2] = mulq8(zf, sCosP) - mulq8(dy, sSinP);
-    sCam[1] = mulq8(zf, sSinP) + mulq8(dy, sCosP);
+    s16 zf, t;
+    zf = MULQ8(dx, sSinY);
+    t = MULQ8(dz, sCosY);
+    zf = -(zf + t);
+    sCam[0] = MULQ8(dx, sCosY);
+    t = MULQ8(dz, sSinY);
+    sCam[0] -= t;
+    sCam[2] = MULQ8(zf, sCosP);
+    t = MULQ8(dy, sSinP);
+    sCam[2] -= t;
+    sCam[1] = MULQ8(zf, sSinP);
+    t = MULQ8(dy, sCosP);
+    sCam[1] += t;
 }
 
 static u8 outcode(s16 x, s16 y, s16 z) {
@@ -110,36 +192,21 @@ static u8 outcode(s16 x, s16 y, s16 z) {
     return oc;
 }
 
-/* n * 128 / d for n < d, to the nearest whole number (8 steps, then halved) */
-static u8 udiv7(u16 n, u16 d) {
-    u8 q = 0, i;
-    if (n >= d) return 127;
-    for (i = 0; i < 8; i++) {
-        n <<= 1;
-        q <<= 1;
-        if (n >= d) {
-            n -= d;
-            q |= 1;
-        }
-    }
-    return (u8) (((u16) q + 1) >> 1);
-}
-
 /* a camera-space point inside the frustum -> whole pixels, into sPX[k], sPY[k] */
 static void project(u8 k, s16 x, s16 y, s16 z) {
     u8 q;
     if (x < 0) {
-        q = udiv7((u16) -x, (u16) z);
+        q = UDIV7((u16) -x, (u16) z);
         sPX[k] = q > 80 ? 0 : 80 - q;
     } else {
-        q = udiv7((u16) x, (u16) z);
+        q = UDIV7((u16) x, (u16) z);
         sPX[k] = q > 80 ? 160 : 80 + q;
     }
     if (y > 0) {
-        q = udiv7((u16) y, (u16) z);
+        q = UDIV7((u16) y, (u16) z);
         sPY[k] = q > 48 ? 0 : 48 - q;
     } else {
-        q = udiv7((u16) -y, (u16) z);
+        q = UDIV7((u16) -y, (u16) z);
         sPY[k] = q > 48 ? 96 : 48 + q;
     }
 }
@@ -150,7 +217,7 @@ static void project(u8 k, s16 x, s16 y, s16 z) {
 static void span(u8 r, u8 x0, u8 xe, u8 level) {
     const u8 *pat = gPat[level] + ((r & 1) << 1);
     u8 lo = pat[0], hi = pat[1], c0 = x0 >> 3, c1 = xe >> 3, m;
-    u8 *p = FB + (u16) c0 * 192 + ((u16) r << 1);
+    u8 *p = FB + kColumn[c0] + ((u16) r << 1);
 #ifndef __SDCC
     for (m = x0; m <= xe; m++) gHostLabel[r * V_W + m] = gHostLabelNow;
 #endif
@@ -235,31 +302,44 @@ static void fill_poly(u8 n, u8 level) {
 
 /* twice the signed area of the screen triangle 0, a, b of sPX/sPY */
 static s16 cross(u8 a, u8 b) {
-    return ((s16) sPX[a] - sPX[0]) * ((s16) sPY[b] - sPY[0]) - ((s16) sPX[b] - sPX[0]) * ((s16) sPY[a] - sPY[0]);
+    return smul((s16) sPX[a] - sPX[0], (s16) sPY[b] - sPY[0]) - smul((s16) sPX[b] - sPX[0], (s16) sPY[a] - sPY[0]);
 }
 
 /* ---------- clipping (camera space, Sutherland-Hodgman) ---------- */
 
-/* distance from a frustum plane, positive inside, scaled per plane */
+/* distance from a frustum plane, positive inside: for the sides, the same
+ * half-widths of the view at depth z as outcode() uses */
 static s32 plane_dist(u8 pl, u8 i) {
-    s32 x = sIX[i], y = sIY[i], z = sIZ[i];
+    s16 z = sIZ[i];
     switch (pl) {
-    case 0: return z - NEAR_Z;
-    case 1: return (z << 2) + z + (x << 3);
-    case 2: return (z << 2) + z - (x << 3);
-    case 3: return (z << 1) + z - (y << 3);
-    default: return (z << 1) + z + (y << 3);
+    case 0: return (s32) z - NEAR_Z;
+    case 1: return (s32) ((z >> 1) + (z >> 3)) + sIX[i];
+    case 2: return (s32) ((z >> 1) + (z >> 3)) - sIX[i];
+    case 3: return (s32) ((z >> 2) + (z >> 3)) - sIY[i];
+    default: return (s32) ((z >> 2) + (z >> 3)) + sIY[i];
     }
+}
+
+/* a + (b - a) * t / 65536 */
+static s16 lerp(s16 a, s16 b, u16 t) {
+    if (b >= a) return (s16) ((u16) a + UMULHI((u16) b - (u16) a, t));
+    return (s16) ((u16) a - UMULHI((u16) a - (u16) b, t));
 }
 
 /* where the edge from an inside vertex to an outside one meets the plane;
  * always computed from the inside end, so two polygons sharing the edge get
  * the same point */
 static void intersect(u8 in, u8 out, s32 din, s32 dout, u8 m, u8 pl) {
-    s32 t = (s32) (((u32) din << 12) / (u32) (din + dout));
-    sOX[m] = sIX[in] + (s16) ((((s32) sIX[out] - sIX[in]) * t) >> 12);
-    sOY[m] = sIY[in] + (s16) ((((s32) sIY[out] - sIY[in]) * t) >> 12);
-    sOZ[m] = pl == 0 ? NEAR_Z : sIZ[in] + (s16) ((((s32) sIZ[out] - sIZ[in]) * t) >> 12);
+    u32 sum = (u32) din + (u32) dout;
+    u16 t;
+    while (sum > 0xFFFFUL) { /* keep the ratio, in 16 bits */
+        sum >>= 1;
+        din >>= 1;
+    }
+    t = (u16) din >= (u16) sum ? 0xFFFF : UDIVF((u16) din, (u16) sum);
+    sOX[m] = lerp(sIX[in], sIX[out], t);
+    sOY[m] = lerp(sIY[in], sIY[out], t);
+    sOZ[m] = pl == 0 ? NEAR_Z : lerp(sIZ[in], sIZ[out], t);
     sOF[m] = (sIF[in] & sIF[out]) | (pl ? (u8) (1 << pl) : 0);
 }
 
@@ -342,7 +422,7 @@ static void load_level(s16 level) {
     lv_copy(0, sBuf, LV_LUT);
     sNumVerts = (u16) rd16(sBuf);
     sNumTris = (u16) rd16(sBuf + 2);
-    sTriOfs = LV_VERTS + sNumVerts * 6;
+    sTriOfs = LV_VERTS + (sNumVerts << 2) + (sNumVerts << 1);
     for (level = 0; level < 16; level++) sSky[level] = sBuf[LV_SKY + level];
     lv_copy(LV_LUT, sLut, 192);
 }
@@ -355,7 +435,7 @@ static void draw_level_tri(u16 t) {
     u16 v[3];
     u8 k, level, flags;
     s16 zs;
-    lv_copy(sTriOfs + t * 8, sBuf, 8);
+    lv_copy(sTriOfs + (t << 3), sBuf, 8);
     v[0] = (u16) rd16(sBuf);
     v[1] = (u16) rd16(sBuf + 2);
     v[2] = (u16) rd16(sBuf + 4);
@@ -373,11 +453,9 @@ static void draw_level_tri(u16 t) {
         return;
     }
     for (k = 0; k < 3; k++) {
-        lv_copy(LV_VERTS + v[k] * 6, sBuf + 8, 6);
-        to_camera(rd16(sBuf + 8), rd16(sBuf + 10), rd16(sBuf + 12));
-        sAX[k] = sCam[0];
-        sAY[k] = sCam[1];
-        sAZ[k] = sCam[2];
+        sAX[k] = sVX[v[k]];
+        sAY[k] = sVY[v[k]];
+        sAZ[k] = sVZ[v[k]];
     }
     draw_cam_poly(3, level, !(flags & LV_FLAG_DOUBLE));
 }
@@ -462,10 +540,12 @@ void view_frame(const struct MailState *s) {
     /* every vertex: camera space, outcode, and its pixel if it is in view */
     for (i = 0; i < sNumVerts;) {
         n = sNumVerts - i > 16 ? 16 : (u8) (sNumVerts - i);
-        lv_copy(LV_VERTS + i * 6, sBuf, n * 6);
-        for (k = 0; k < n; k++, i++) {
-            p = sBuf + k * 6;
+        lv_copy(LV_VERTS + (i << 2) + (i << 1), sBuf, (u8) ((n << 2) + (n << 1)));
+        p = sBuf;
+        for (k = 0; k < n; k++, i++, p += 6) {
             to_camera(rd16(p), rd16(p + 2), rd16(p + 4));
+            sVX[i] = sCam[0];
+            sVY[i] = sCam[1];
             sVZ[i] = sCam[2];
             oc = outcode(sCam[0], sCam[1], sCam[2]);
             sOC[i] = oc;
@@ -483,9 +563,10 @@ void view_frame(const struct MailState *s) {
     /* every triangle: out of view? facing away? else into its depth bucket */
     for (t = 0; t < sNumTris;) {
         n = sNumTris - t > 16 ? 16 : (u8) (sNumTris - t);
-        lv_copy(sTriOfs + t * 8, sBuf, n * 8);
+        lv_copy(sTriOfs + (t << 3), sBuf, (u8) (n << 3));
+        p = sBuf - 8;
         for (k = 0; k < n; k++, t++) {
-            p = sBuf + k * 8;
+            p += 8;
             a = (u16) rd16(p);
             b = (u16) rd16(p + 2);
             c = (u16) rd16(p + 4);
@@ -550,6 +631,24 @@ void view_frame(const struct MailState *s) {
 }
 
 #ifdef __SDCC
+/* the assembly against its C twins; returns how many of the cases disagree */
+static u16 self_test(void) {
+    u16 x = 12345, y, bad = 0, i;
+    s16 q;
+    for (i = 0; i < 300; i++) {
+        x = x * 25173u + 13849u;
+        y = (x >> 3) ^ (x << 7) ^ i;
+        q = gSinQ8[(y >> 2) & 1023];
+        if (x != 0x8000u && MULQ8((s16) x, q) != mulq8_c((s16) x, q)) bad++;
+        if (UDIV7(x, y) != udiv7_c(x, y)) bad++;
+        if (y != 0 && UDIV7(x % y, y) != udiv7_c(x % y, y)) bad++;
+        if (y != 0 && UDIVF(x % y, y) != udivf_c(x % y, y)) bad++;
+        if (UMULHI(x, y) != umulhi_c(x, y)) bad++;
+        if (MUL8((u8) x, (u8) y) != mul8_c((u8) x, (u8) y)) bad++;
+    }
+    return bad;
+}
+
 #define REG(a) (*(volatile u8 *) (a))
 #define GBMAIL ((volatile struct Mailbox *) MAILBOX_ADDR_GB)
 /* the state follows the mailbox's 8 words (the compiler cannot take the member's address itself) */
@@ -579,6 +678,7 @@ void main(void) {
     GBMAIL->seq = 0;
     GBMAIL->ack = 0;
     GBMAIL->role = MAIL_ROLE_VIEW;
+    GBMAIL->renderCycles = self_test();  /* read by the runner: must be 0 */
     GBMAIL->width = V_W;
     GBMAIL->height = V_H;
     GBMAIL->magic = MAILBOX_MAGIC;
