@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 
-SYMBOLS = ["gMarioStates", "gMarioObject", "gLakituState", "gCurrLevelNum", "gGlobalTimer"]
+SYMBOLS = ["gMarioStates", "gMarioObject", "gLakituState", "gCurrLevelNum", "gGlobalTimer", "sFOVState", "gHudDisplay"]
 
 
 def main():

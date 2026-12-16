@@ -32,7 +32,7 @@ console's ROM draws it and acknowledges.
 
 ### The mailbox (`demo/mailbox.h`)
 
-Ninety-six bytes at a fixed address in work RAM: level, Mario's position,
+A hundred bytes of state at a fixed address in work RAM (after a 32-byte header): level, Mario's position,
 facing, action, forward speed and floor height, his object's drawing position
 and angles, the animation and its frame, the camera, the game's frame counter,
 and optionally the quality step. Every field is 32 bits; floats travel as bit
@@ -104,11 +104,50 @@ on four frames; it is not an automatic check yet.
 What the pictures show the GBA does not have: objects, coins, water, the HUD,
 textures. Its field of view is a little wider than the game's.
 
+### The router, first version (`make ladder-route ROM=...`)
+
+Chosen by the owner for the in-between: every pixel of a mixed picture comes
+from a real console, and what moves is who owns what. `tools/ladder_route.py`
+draws nothing; it picks, pixel by pixel, between the N64 emulator's picture
+and the GBA emulator's picture of the same moment.
+
+- **Two pictures per console**, with and without Mario. On the GBA a flag in
+  the state says "do not draw Mario". On the N64 his model's scale is set to
+  zero and his shadow made transparent in the game's memory each frame, which
+  leaves the simulation alone: the two N64 runs write byte-identical states
+  (the target fails otherwise). A first attempt that marked his object
+  inactive stopped his animation and changed the game; that is why the check
+  is there.
+- **What a console draws for Mario**: on the N64, the pixels that differ
+  between its two pictures; on the GBA, the pixels whose palette index is
+  Mario's or the shadow's.
+- **What a background pixel is**: the GBA's palette index says sky or level,
+  and for the level one of four distance bands. The N64 has no such labels
+  yet, so the GBA's labels are used for both.
+- **Same view**: the N64's pictures are taken in the same run as the states
+  (`m64_runner --shots`, our video plugin passing every call on to the stock
+  one). The picture that shows a state is on screen one video interrupt after
+  the state was read; that offset was found by aligning Mario's cap between
+  the consoles over 60 frames (mean distance 5.8 pixels on a 480-wide canvas
+  at the right offset, 9 or more at its neighbours). Fields of view: the game
+  reports 45 degrees for all 1555 states and draws 224 of its 240 lines; the
+  GBA's frustum is fixed; the canvas is what both see.
+- **Stages** in the test video, per level: all N64; sky from the GBA; plus the
+  far level; plus the near level (the N64's Mario in the GBA's world); all
+  GBA; then only Mario from the GBA in the N64's world.
+
+Seen in the pictures, not fixed: the N64's HUD is cut wherever the GBA owns
+the pixel behind it (the HUD is not a class yet; `--no-hud` removes only part
+of it); objects, coins and water exist only on the N64 and vanish with the
+region they are in; the cap alignment leaves a bias of about 4 pixels that I
+have not explained (model difference or registration).
+
 ## What does not exist yet
 
-- **An N64 picture in the chain.** The N64 stop of the ladder needs the game's
-  own frames captured in the same run as the states (a drawing video plugin
-  with the state hook), not a second run.
+- **Labels from the N64 side** (which of its pixels are sky, level, object):
+  they need our own reading of the game's display lists.
+- **Finer ownership**: per object, per triangle or by continuous distance
+  instead of four bands.
 - **A check of the bridge.** Nothing compares the two consoles automatically.
   A candidate: Mario's screen position in both pictures.
 - **Other moments of the game.** Only the game's own demos have been run. The
@@ -128,6 +167,7 @@ textures. Its field of view is a little wider than the game's.
 ## Commands
 
     make ladder-gba ROM=your.z64 MAP=sm64/build/us/sm64.us.map   # N64 -> states -> GBA -> build/n64/gba.mp4
+    make ladder-route ROM=your.z64 MAP=...                       # both consoles in one picture -> build/n64/route.mp4
     make view            # build/demo/sm64view.gba
     make view-check      # the check above (about two minutes)
     ./build/mgba_runner build/demo/sm64demo.gba --keys demo/keys/view_check.keys --frames 2880 \

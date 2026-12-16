@@ -32,6 +32,14 @@
  *   --mail-hash FILE    with either: one line per state, "index hash" of the
  *                       picture that shows it
  *   --mail-capture DIR  with either: that picture as DIR/NNNNNN.ppm
+ *   --mail-flags N      with --mail-play: set these MAIL_FLAG_* bits in every
+ *                       state (1: draw the scene without Mario)
+ *   --mail-index DIR    with --mail-play: what the view ROM drew for each
+ *                       state, before the screen scales and colours it, as
+ *                       DIR/NNNNNN.idx: "width height\n", then width * height
+ *                       palette indices, then the 256 palette entries (16 bits
+ *                       each, little endian). The index says what a pixel is:
+ *                       sky, level (and how far), Mario, shadow.
  */
 #include <mgba/core/core.h>
 #include <mgba/core/config.h>
@@ -280,6 +288,28 @@ static void mail_write_state(struct mCore *core, const struct MailState *s) {
     }
 }
 
+/* The page on screen, as the view ROM drew it: palette indices at the size it rendered. */
+static void write_index(struct mCore *core, const char *dir, long count) {
+    char path[512];
+    FILE *f;
+    unsigned w = mail_get(core, offsetof(struct Mailbox, width)), h = mail_get(core, offsetof(struct Mailbox, height));
+    uint32_t page = (core->rawRead16(core, 0x04000000, -1) & 0x10) ? 0x0600A000 : 0x06000000;
+    unsigned x, y, k;
+    snprintf(path, sizeof(path), "%s/%06ld.idx", dir, count);
+    f = fopen(path, "wb");
+    if (f == NULL || w == 0 || w > 240 || h == 0 || h > 160) return;
+    fprintf(f, "%u %u\n", w, h);
+    for (y = 0; y < h; y++) {
+        for (x = 0; x < w; x++) fputc((int) core->rawRead8(core, page + y * 240 + x, -1), f);
+    }
+    for (k = 0; k < 256; k++) {
+        unsigned c = (unsigned) core->rawRead16(core, 0x05000000 + 2 * k, -1);
+        fputc((int) (c & 0xFF), f);
+        fputc((int) (c >> 8), f);
+    }
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     static struct mLogger logger = { .log = on_log };
     struct mCore *core;
@@ -292,12 +322,13 @@ int main(int argc, char **argv) {
     const char *sramPath = NULL;
     FILE *hashFile = NULL;
     long dirtySeed = -1;
-    const char *mailRecord = NULL, *mailPlay = NULL, *mailCapture = NULL;
+    const char *mailRecord = NULL, *mailPlay = NULL, *mailCapture = NULL, *mailIndex = NULL;
     FILE *mailFile = NULL, *mailHash = NULL;
     uint32_t mailSeq = 0;
     long mailCount = 0, mailWait = 0;
     struct MailState mailState;
     int mailPending = 0, mailEnd = 0;
+    unsigned mailFlags = 0;
     int i;
 
     if (argc < 2) {
@@ -328,6 +359,10 @@ int main(int argc, char **argv) {
             mailPlay = argv[++i];
         } else if (strcmp(argv[i], "--mail-capture") == 0 && i + 1 < argc) {
             mailCapture = argv[++i];
+        } else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) {
+            mailFlags = (unsigned) atol(argv[++i]);
+        } else if (strcmp(argv[i], "--mail-index") == 0 && i + 1 < argc) {
+            mailIndex = argv[++i];
         } else if (strcmp(argv[i], "--mail-hash") == 0 && i + 1 < argc) {
             mailHash = fopen(argv[++i], "w");
             if (mailHash == NULL) {
@@ -400,6 +435,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
+                mailState.flags |= mailFlags;
                 mail_write_state(core, &mailState);
                 core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, ++mailSeq);
                 mailPending = 1;
@@ -430,6 +466,7 @@ int main(int argc, char **argv) {
                        mail_get(core, offsetof(struct Mailbox, renderCycles)));
                 if (mailHash != NULL) fprintf(mailHash, "%ld %08x\n", mailCount, video_hash(video, width, height));
                 if (mailCapture != NULL) write_ppm(mailCapture, mailCount, video, width, height);
+                if (mailIndex != NULL) write_index(core, mailIndex, mailCount);
                 mailCount++;
                 mailPending = 0;
             } else if (mailWait > 1200) {

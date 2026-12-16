@@ -19,7 +19,7 @@ import struct
 import subprocess
 import sys
 
-STATE_WORDS = 24  # struct MailState: 24 32-bit fields
+STATE_WORDS = 25  # struct MailState: 25 32-bit fields
 
 
 def run(cmd, **kw):

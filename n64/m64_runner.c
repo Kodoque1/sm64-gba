@@ -15,9 +15,16 @@
  *   --frames N   stop after N display lists (game frames, 30 a second)
  *   --keys FILE  controller script: lines "first last KEYS", game frames
  *                inclusive; KEYS from A B Z S(start) L R ^ v < > (stick)
+ *   --shots DIR  also draw the game (a stock video plugin, software OpenGL:
+ *                run under xvfb-run) and write the picture that shows each
+ *                state as DIR/NNNNNN.ppm, numbered like the states
+ *   --no-mario   the game does not draw Mario (his model's scale is set to
+ *                zero and his shadow made transparent; the simulation is not
+ *                touched: the states are the same)
+ *   --no-hud     the game does not draw its HUD
  *   --log FILE   one line per game frame: frame, the emulator's video
  *                interrupt count, level number, Mario's action and position,
- *                whether a state was written
+ *                the game's field of view in degrees, whether a state was written
  */
 #include <dlfcn.h>
 #include <math.h>
@@ -147,8 +154,39 @@ static void load_keys(const char *path) {
 static FILE *sStates, *sLog;
 static long sFrame, sMaxFrames = 3000, sWritten;
 static unsigned sVi; /* video interrupts so far (60 a second): the emulator's own frame count */
+static const char *sShots;
+static int sNoMario, sNoHud;
+static long sShotState = -1; /* the state whose picture comes next */
+static unsigned sShotVi;
 
-static void on_vi(unsigned int index) { sVi = index; }
+/* The picture that shows a state is on screen one video interrupt after the
+ * state was read (found by aligning Mario between the consoles' pictures). */
+static void on_vi(unsigned int index) {
+    sVi = index;
+    if (sShots != NULL && sShotState >= 0 && index == sShotVi + 1) {
+        static unsigned char *buf;
+        int size = 0, w, h, y;
+        char path[512];
+        FILE *f;
+        sCoreDoCommand(M64CMD_CORE_STATE_QUERY, M64CORE_VIDEO_SIZE, &size);
+        w = (size >> 16) & 0xFFFF;
+        h = size & 0xFFFF;
+        if (w > 0 && h > 0) {
+            if (buf == NULL) buf = malloc((size_t) w * h * 3);
+            sCoreDoCommand(M64CMD_READ_SCREEN, 0, buf);
+            snprintf(path, sizeof(path), "%s/%06ld.ppm", sShots, sShotState);
+            f = fopen(path, "wb");
+            if (f != NULL) {
+                fprintf(f, "P6\n%d %d\n255\n", w, h);
+                for (y = h - 1; y >= 0; y--) fwrite(buf + (size_t) y * w * 3, 1, (size_t) w * 3, f); /* stored bottom up */
+                fclose(f);
+            }
+        }
+        sShotState = -1;
+    }
+}
+
+static void w16(uint32_t a, uint16_t v) { memcpy(sRdram + ((a & 0x7FFFFE) ^ 2), &v, 2); }
 static uint32_t sLastTimer = 0xFFFFFFFFu;
 
 static uint32_t float_bits(float f) {
@@ -210,14 +248,38 @@ static void on_display_list(unsigned char *rdram) {
         s.camYaw = (uint32_t) (int) lrintf(atan2f(dx, dz) * (32768.0f / 3.14159265f)) & 0xFFFF;
         s.camPitch = (uint32_t) (int) lrintf(atan2f(dy, hd) * (32768.0f / 3.14159265f)) & 0xFFFF;
         fwrite(&s, sizeof(s), 1, sStates);
+        sShotState = sWritten;
+        sShotVi = sVi;
         sWritten++;
         wrote = 1;
     }
+    /* What this console is told not to draw. Mario's model is the game's
+     * own: a shadow node whose child scales the body. With the scale at zero
+     * and the shadow fully transparent nothing of him reaches the screen,
+     * while his object is still processed, so his animation still advances
+     * (the game moves Mario by it). The states must come out the same as in
+     * a run that draws him; the Makefile target checks that. */
+    if (sNoMario && (obj >> 24) == 0x80) {
+        uint32_t node = r32(obj + addr("obj_sharedChild"));
+        if ((node >> 24) == 0x80 && (uint16_t) r16(node) == addr("GRAPH_NODE_TYPE_SHADOW")) {
+            uint32_t c = r32(node + addr("node_children"));
+            int n;
+            sRdram[((node + addr("shadow_solidity")) & 0x7FFFFF) ^ 3] = 0;
+            for (n = 0; n < 8 && (c >> 24) == 0x80; n++, c = r32(c + addr("node_next"))) {
+                if ((uint16_t) r16(c) == addr("GRAPH_NODE_TYPE_SCALE")) {
+                    uint32_t zero = 0;
+                    memcpy(sRdram + ((c + addr("scale_scale")) & 0x7FFFFC), &zero, 4);
+                    break;
+                }
+            }
+        }
+    }
+    if (sNoHud) w16(addr("gHudDisplay") + addr("hud_flags"), 0);
     sLastTimer = timer;
     if (sLog != NULL) {
-        fprintf(sLog, "%ld vi %u level %d action %08x pos %.1f %.1f %.1f timer %u %s\n", sFrame, sVi, levelNum, action,
+        fprintf(sLog, "%ld vi %u level %d action %08x pos %.1f %.1f %.1f timer %u fov %.3f %s\n", sFrame, sVi, levelNum, action,
                 rf(mario + addr("mario_pos")), rf(mario + addr("mario_pos") + 4), rf(mario + addr("mario_pos") + 8),
-                timer, wrote ? "state" : "-");
+                timer, rf(addr("sFOVState") + 4) + rf(addr("sFOVState") + 8), wrote ? "state" : "-");
     }
     (void) float_bits;
 
@@ -272,6 +334,9 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) logPath = argv[++i];
         else if (strcmp(argv[i], "--plugins") == 0 && i + 2 < argc) { videoPath = argv[++i]; inputPath = argv[++i]; }
         else if (strcmp(argv[i], "--interpreter") == 0) emuMode = 0;
+        else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) sShots = argv[++i];
+        else if (strcmp(argv[i], "--no-mario") == 0) sNoMario = 1;
+        else if (strcmp(argv[i], "--no-hud") == 0) sNoHud = 1;
         else if (strcmp(argv[i], "--verbose") == 0) sVerbose = 1;
         else {
             fprintf(stderr, "m64_runner: unknown option %s\n", argv[i]);
@@ -317,6 +382,19 @@ int main(int argc, char **argv) {
         set(section, "SaveSRAMPath", M64TYPE_STRING, "build/n64/save/");
         set(section, "SaveStatePath", M64TYPE_STRING, "build/n64/save/");
         set(section, "ScreenshotPath", M64TYPE_STRING, "build/n64/save/");
+    }
+    if (sShots != NULL) {
+        /* the stock plugin draws; ours stays in front of it for the hook */
+        int w = 640, h = 480, one = 1;
+        m64p_handle vg;
+        setenv("LADDER_VIDEO_FORWARD", PLUGIN_DIR "/mupen64plus-video-rice.so", 1);
+        if (((ConfigOpenSectionFn) must_sym(core, "ConfigOpenSection"))("Video-General", &vg) == M64ERR_SUCCESS) {
+            ConfigSetParameterFn set = (ConfigSetParameterFn) must_sym(core, "ConfigSetParameter");
+            set(vg, "ScreenWidth", M64TYPE_INT, &w);
+            set(vg, "ScreenHeight", M64TYPE_INT, &h);
+            set(vg, "Fullscreen", M64TYPE_BOOL, &zero);
+            (void) one;
+        }
     }
     if (sCoreDoCommand(M64CMD_ROM_OPEN, (int) romSize, rom) != M64ERR_SUCCESS) {
         fprintf(stderr, "m64_runner: the emulator refused the ROM\n");

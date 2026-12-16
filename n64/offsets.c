@@ -7,7 +7,9 @@
 #include <PR/ultratypes.h>
 #include "sm64.h"
 #include "types.h"
+#include "engine/graph_node.h"
 #include "game/camera.h"
+#include "game/level_update.h"
 #include "level_table.h"
 
 #define OFS(type, field) ((unsigned) (unsigned long) &((type *) 0)->field)
@@ -28,6 +30,14 @@ int main(void) {
     printf("obj_animYTrans %u\n", OFS(struct Object, header.gfx.animInfo.animYTrans));
     printf("obj_animFrame %u\n", OFS(struct Object, header.gfx.animInfo.animFrame));
     printf("obj_curAnim %u\n", OFS(struct Object, header.gfx.animInfo.curAnim));
+    printf("obj_sharedChild %u\n", OFS(struct Object, header.gfx.sharedChild));
+    printf("node_next %u\n", OFS(struct GraphNode, next));
+    printf("node_children %u\n", OFS(struct GraphNode, children));
+    printf("shadow_solidity %u\n", OFS(struct GraphNodeShadow, shadowSolidity));
+    printf("scale_scale %u\n", OFS(struct GraphNodeScale, scale));
+    printf("GRAPH_NODE_TYPE_SHADOW %u\n", (unsigned) GRAPH_NODE_TYPE_SHADOW);
+    printf("GRAPH_NODE_TYPE_SCALE %u\n", (unsigned) GRAPH_NODE_TYPE_SCALE);
+    printf("hud_flags %u\n", OFS(struct HudDisplay, flags));
     printf("lakitu_pos %u\n", OFS(struct LakituState, pos));
     printf("lakitu_focus %u\n", OFS(struct LakituState, focus));
     printf("LEVEL_BOB %u\n", (unsigned) LEVEL_BOB);

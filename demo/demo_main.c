@@ -500,6 +500,7 @@ static void mail_capture(struct MailState *s, const struct RCamera *cam, s32 qua
     s->cam[2] = cam->z;
     s->camYaw = cam->yaw;
     s->camPitch = cam->pitch;
+    s->flags = 0;
 }
 
 static void mail_send(const struct MailState *s) {
@@ -798,6 +799,9 @@ int main(void) {
         camera_update(gMarioState, keys, &cam);
 #endif
         player_from_mario(&player);
+#ifdef DEMO_VIEW
+        if (mail.flags & MAIL_FLAG_NO_MARIO) player.visible = 0;
+#endif
 #ifdef DEMO_IMPORTED
         /* Mario's own model, posed by the game's animation and drawn by the
          * renderer inside the scene */
@@ -847,6 +851,8 @@ int main(void) {
         /* this state's picture is on screen from the next line on */
         MAILBOX->vblanks = gVBlankCount - viewArrived;
         MAILBOX->renderCycles = renderCycles;
+        MAILBOX->width = (u32) q->width;
+        MAILBOX->height = (u32) q->height;
         MAILBOX->ack = viewSeq;
 #else
         if (sDebug) {

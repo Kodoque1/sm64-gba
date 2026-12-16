@@ -44,7 +44,10 @@ struct MailState {
     mb_s32 animYTrans;
     mb_s32 cam[3];       /* camera position, world units */
     mb_u32 camYaw, camPitch; /* binary angles, 0x10000 = 360 degrees */
+    mb_u32 flags;         /* MAIL_FLAG_* */
 };
+
+#define MAIL_FLAG_NO_MARIO 1 /* draw the scene without Mario and his shadow (another console draws him) */
 
 struct Mailbox {
     mb_u32 magic;        /* MAILBOX_MAGIC once the ROM has started */
@@ -53,11 +56,12 @@ struct Mailbox {
     mb_u32 ack;          /* view ROM: the seq whose picture is on screen */
     mb_u32 vblanks;      /* view ROM: VBlanks from the state's arrival to its picture */
     mb_u32 renderCycles; /* view ROM: CPU cycles spent drawing it */
+    mb_u32 width, height; /* view ROM: size the picture was drawn at, before the screen scales it */
     struct MailState s;
 };
 
-typedef char mailbox_state_is_24_words[sizeof(struct MailState) == 96 ? 1 : -1];
-typedef char mailbox_is_30_words[sizeof(struct Mailbox) == 120 ? 1 : -1];
+typedef char mailbox_state_is_25_words[sizeof(struct MailState) == 100 ? 1 : -1];
+typedef char mailbox_is_33_words[sizeof(struct Mailbox) == 132 ? 1 : -1];
 
 #define MAILBOX ((volatile struct Mailbox *) MAILBOX_ADDR)
 

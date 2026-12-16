@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: view view-check ladder-states ladder-gba all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check ladder-states ladder-gba ladder-route all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -530,7 +530,7 @@ build/n64:
 	mkdir -p $@ $@/save
 
 build/n64/%.so: n64/%.c | build/n64
-	$(HOST_CC) -O2 -Wall -shared -fPIC $(M64_INC) $< -o $@
+	$(HOST_CC) -O2 -Wall -shared -fPIC $(M64_INC) $< -ldl -o $@
 
 build/n64/m64_runner: n64/m64_runner.c demo/mailbox.h | build/n64
 	$(HOST_CC) -O2 -Wall $(M64_INC) -Idemo $< -ldl -lm -o $@
@@ -552,6 +552,29 @@ ladder-gba: ladder-states build/demo/sm64view.gba build/mgba_runner
 	    --mail-capture build/n64/gba_frames > build/n64/gba_timing.txt
 	ffmpeg -loglevel error -y -framerate 30 -i build/n64/gba_frames/%06d.ppm \
 	    -vf "scale=720:480:flags=neighbor" -c:v libx264 -pix_fmt yuv420p -crf 18 build/n64/gba.mp4
+
+# The router, first version (tools/ladder_route.py): one picture made of
+# pixels from both consoles. Each console draws the same states twice, with
+# and without Mario; the N64's pictures come from a stock video plugin on
+# software OpenGL (needs xvfb, mupen64plus-video-rice). Not drawing Mario must
+# not change the game: the two N64 runs have to write the same states.
+XVFB := xvfb-run -a -s "-screen 0 800x600x24" env LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIODRIVER=dummy
+ladder-route: ladder-states build/demo/sm64view.gba build/mgba_runner
+	rm -rf build/n64/n64_a build/n64/n64_b build/n64/gba_g build/n64/gba_h
+	mkdir -p build/n64/n64_a build/n64/n64_b build/n64/gba_g build/n64/gba_h
+	$(XVFB) ./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states_a.bin \
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --shots build/n64/n64_a
+	$(XVFB) ./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states_b.bin \
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --no-hud --no-mario --shots build/n64/n64_b
+	cmp build/n64/states.bin build/n64/states_a.bin
+	cmp build/n64/states.bin build/n64/states_b.bin
+	./build/mgba_runner build/demo/sm64view.gba --frames 400000 --mail-play build/n64/states.bin \
+	    --mail-index build/n64/gba_g > build/n64/gba_g.txt
+	./build/mgba_runner build/demo/sm64view.gba --frames 400000 --mail-play build/n64/states.bin \
+	    --mail-flags 1 --mail-index build/n64/gba_h > build/n64/gba_h.txt
+	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b --gba build/n64/gba_g \
+	    --gba-nomario build/n64/gba_h --states build/n64/states.bin --out build/n64/route \
+	    --stills build/n64/route_stills.jpg --video build/n64/route.mp4
 
 # ---------- bench ----------
 # The demo with a built-in tour (demo/keys/bench.keys, by game frame) that
