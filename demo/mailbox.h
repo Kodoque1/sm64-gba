@@ -19,11 +19,18 @@
 #ifndef DEMO_MAILBOX_H
 #define DEMO_MAILBOX_H
 
-/* int is 32 bits on the ARM and on the hosts the runner is built for; checked below */
+/* int is 32 bits on the ARM and on the hosts the runners are built for; on
+ * the Game Boy's compiler it is 16, and long is 32. Checked below. */
+#ifdef __SDCC
+typedef long mb_s32;
+typedef unsigned long mb_u32;
+#else
 typedef int mb_s32;
 typedef unsigned int mb_u32;
+#endif
 
 #define MAILBOX_ADDR 0x0203FF00u
+#define MAILBOX_ADDR_GB 0xC000u /* the Game Boy view ROM (gb/): the bottom of its work RAM */
 #define MAILBOX_MAGIC 0x3436424Du /* "MB64" */
 #define MAIL_ROLE_SOURCE 1
 #define MAIL_ROLE_VIEW 2

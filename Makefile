@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: view view-check ladder-states ladder-gba ladder-route all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check ladder-states ladder-gba ladder-route ladder-route3 gb-view all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -580,6 +580,71 @@ ladder-route: ladder-states build/demo/sm64view.gba build/mgba_runner
 	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
 	    --states build/n64/states.bin --out build/n64/route $(if $(DITHER),--dither $(DITHER),) \
 	    --stills build/n64/route_stills.jpg --video build/n64/route.mp4
+
+# ---------- the ladder's Game Boy rung (gb/) ----------
+# A ROM that only draws (gb/view.c), built with SDCC, the levels packed from
+# the same import as the GBA view. `make gb-view` needs sdcc and an import
+# (make import ROM=...); `make gb-check ROM=... MAP=...` plays the N64's
+# states to it in an emulator and compares with the same C built for the host.
+GB_CC := sdcc -msm83 --opt-code-speed --max-allocs-per-node 20000 -Idemo -Igb
+GB_RELS := build/gb/crt0.rel build/gb/home.rel build/gb/view.rel build/gb/tables.rel
+
+build/gb:
+	mkdir -p $@
+
+build/gb/gb_pack: gb/gb_pack.c gb/view.h build/import/import_data.c | build/gb
+	$(HOST_CC) -O2 -Idemo -Igb gb/gb_pack.c build/import/import_data.c -lm -o $@
+
+build/gb/tables.c: build/gb/gb_pack
+	./build/gb/gb_pack tables $@
+
+build/gb/crt0.rel: gb/crt0.s | build/gb
+	sdasgb -plosgff -o $@ $<
+
+build/gb/%.rel: gb/%.c gb/view.h demo/mailbox.h | build/gb
+	$(GB_CC) -c $< -o $@
+
+build/gb/tables.rel: build/gb/tables.c gb/view.h
+	$(GB_CC) -c $< -o $@
+
+# home.rel is linked first: its code must stay below 0x4000 (it switches the
+# bank above), and all code below 0x8000 (bank 1, mapped unless a level is)
+build/gb/sm64view.gb: $(GB_RELS) build/gb/gb_pack
+	sdcc -msm83 --no-std-crt0 --code-loc 0x200 --data-loc 0xC0A0 -o build/gb/view.ihx $(GB_RELS)
+	$(PYTHON) tools/gb_map_check.py build/gb/view.map
+	makebin -Z -yt 0x1A -yo 8 -ya 1 -yn SM64VIEW build/gb/view.ihx build/gb/view_code.gb
+	./build/gb/gb_pack pack build/gb/view_code.gb $@
+
+build/gb/host_view: gb/host_view.c gb/view.c gb/view.h build/gb/tables.c demo/mailbox.h | build/gb
+	$(HOST_CC) -O2 -Wall -Idemo -Igb gb/host_view.c gb/view.c build/gb/tables.c -o $@
+
+build/gb/gb_runner: gb/gb_runner.c demo/mailbox.h | build/gb
+	$(HOST_CC) -O2 -Wall -Idemo gb/gb_runner.c -lmgba -o $@
+
+gb-view: build/gb/sm64view.gb
+
+# Three consoles in one picture: after `make ladder-route`, the Game Boy draws
+# the same states twice (with and without Mario; about a quarter of an hour:
+# it needs some 11 s of its own time per picture), its pictures are checked
+# against the host build of the same C and against the GBA's view, and the
+# router sweeps two frontiers: N64 | GBA | Game Boy.
+ladder-route3: build/gb/sm64view.gb build/gb/host_view build/gb/gb_runner
+	test -d build/n64/z_a || $(MAKE) ladder-route
+	rm -rf build/gb/emu_g build/gb/emu_h build/gb/host_g build/gb/host_h build/n64/route3
+	mkdir -p build/gb/emu_g build/gb/emu_h build/gb/host_g build/gb/host_h
+	./build/gb/host_view build/gb/sm64view.gb build/n64/states.bin build/gb/host_g
+	./build/gb/host_view build/gb/sm64view.gb build/n64/states.bin build/gb/host_h 1
+	./build/gb/gb_runner build/gb/sm64view.gb --mail-play build/n64/states.bin --out build/gb/emu_g \
+	    --max-frames 20000 > build/gb/emu_g.txt & \
+	./build/gb/gb_runner build/gb/sm64view.gb --mail-play build/n64/states.bin --out build/gb/emu_h \
+	    --mail-flags 1 --max-frames 20000 > build/gb/emu_h.txt; wait
+	$(PYTHON) tools/ladder_gb_check.py --emu build/gb/emu_g --emu-nomario build/gb/emu_h \
+	    --host build/gb/host_g --host-nomario build/gb/host_h --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
+	    --timing build/gb/emu_g.txt
+	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
+	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
+	    --gb build/gb/emu_g --gb-nomario build/gb/emu_h --states build/n64/states.bin --out build/n64/route3 \
+	    $(if $(DITHER),--dither $(DITHER),) --stills build/n64/route3_stills.jpg --video build/n64/route3.mp4
 
 # ---------- bench ----------
 # The demo with a built-in tour (demo/keys/bench.keys, by game frame) that

@@ -182,23 +182,95 @@ of it); objects, coins and water exist only on the N64 and vanish with the
 region they are in; the cap alignment leaves a bias of about 4 pixels that I
 have not explained (model difference or registration).
 
+### The Game Boy rung (`gb/`, `make gb-view`, `make ladder-route3`)
+
+A third console, beyond the GBA: `build/gb/sm64view.gb`, a 128 KB MBC5
+cartridge built with SDCC that only draws. Same contract as the GBA view: the
+state arrives in the mailbox (at 0xC000, the bottom of work RAM; same layout),
+the ROM draws it and answers with `ack`.
+
+- **What it draws**: the same imported level mesh as the GBA (488 to 670
+  vertices, 636 to 1058 triangles per level), one level per ROM bank, packed
+  by `gb/gb_pack.c` from `build/import/import_data.c`. Nothing of it is in
+  the repository; `*.gb` is ignored like `*.gba`.
+- **Picture**: 160 x 96 pixels (20 x 12 tiles, dark bars above and below), 4
+  shades. A level's colours become 13 grey levels (the 4 shades and 2 x 2
+  ordered dither between them) by lightness, each level's own range spread
+  over all of them; the lightest is kept for the sky.
+- **How, on an 8-bit CPU** (`gb/view.c`): frustum |x| <= 5/8 z, |y| <= 3/8 z,
+  so the focal length is 128 pixels and projecting is an 8-step division;
+  rotations by sines of 8 fractional bits; every polygon clipped to the
+  frustum in camera space, so screen coordinates are whole pixels in a byte;
+  256 depth buckets, far to near (no depth buffer); spans filled 8 pixels at
+  a time into a back buffer in cartridge RAM that already has the tiles'
+  format; then copied to video RAM in the gaps when it is writable.
+- **Mario is a stand-in**: two boxes and a shadow, drawn last (so never
+  hidden by what is in front of him), sized and placed to cover what the
+  GBA's Mario covers. The imported model and its animation are not ported.
+- **The compiler** (SDCC 4.2.0) dies on two constructs, worked around in
+  `main`: a write to address 0, and the address of a member of a struct at a
+  constant address.
+
+Checks (`tools/ladder_gb_check.py`, part of `make ladder-route3`), on the 1555
+states of the N64's demos, each drawn with and without Mario:
+
+- **The emulated ROM draws what its C says.** The same `gb/view.c` built for
+  the host (`gb/host_view.c`) gives the same picture as the emulator's screen
+  for all 3110. The runner also compares each screen with the ROM's back
+  buffer: 0 differ.
+- **Same view as the GBA.** Where the GBA shows a fair amount of sky (422 of
+  the states sampled), the Game Boy's sky and the GBA's overlap 0.969 of
+  their union (median; lowest tenth 0.940); against the GBA's picture a third
+  of a second later, 0.810. Where the GBA has no sky, the Game Boy leaves
+  0.09% of the picture uncovered on average (worst state 3.49%): pinholes at
+  T-junctions that widening the spans by a pixel does not close.
+- **Mario's place.** The stand-in's centre against the GBA's Mario, on the
+  720-wide canvas: sideways median +0.2 pixels (4.1 in size), up and down
+  +0.3; apart 12.3 (his pose moves his centre; a box does not follow), 18.3
+  against the later picture.
+- **Time.** The Game Boy needs 520 of its frames per picture on average, 952
+  at worst: 8.7 s and 15.9 s. It is a slide show, and the video hides that:
+  each state gets one picture however long it took. Where the time goes
+  (first 8 states, `-DPROF_NO_VERTS`, `_TRIS`, `_DRAW`): copying to video RAM
+  9 frames, transforming the vertices 130, sorting the triangles 44, drawing
+  452. All of it is plain C; the span fill, the edge walk and the multiply
+  in assembly are the obvious next step, with the host build as the referee.
+
+Two things found on the way, both visible as uncovered pixels in the check:
+projection that rounded toward the screen's centre left the first row and
+column empty (now to the nearest pixel, and a vertex cut by a side of the
+frustum lands exactly on that edge), and a span starting at x = 160 walked off
+the buffer once spans were widened.
+
+The router takes it as `--gb`: a second frontier 2.5 times farther than the
+first. Nearer than the first is the N64's, between them the GBA's, beyond the
+second the Game Boy's (shown in the green of its screen), and the pair sweeps
+in and out together. The shared canvas is a little less tall with it (the
+Game Boy's 3/8 against the N64's 0.387).
+
+Weak points seen in the video: Cool Cool Mountain is nearly all light on the
+Game Boy (snow and sky are both at the light end); the stand-in is a dark
+blob; the N64's snowflakes and HUD stay on top of the Game Boy's side.
+
 ## What does not exist yet
 
 - **Labels from the N64 side beyond distance** (which of its pixels are sky,
   level, which object): they need our own reading of the game's display lists.
 - **Ownership per object**: the N64's objects (trees, coins, snowmen) vanish
   when the frontier passes them, because the GBA draws none.
-- **A check of the bridge.** Nothing compares the two consoles automatically.
-  A candidate: Mario's screen position in both pictures.
+- **A check of the N64 to GBA bridge by itself.** The depth check and the
+  Game Boy check compare consoles pairwise (N64 depth against N64 colour and
+  states; Game Boy against GBA); nothing yet compares the GBA's geometry with
+  the N64's directly.
 - **Other moments of the game.** Only the game's own demos have been run. The
   runner takes a controller script (`--keys`), not yet used to reach a level.
-- **The other stops**: renderers for the Game Boy (next), DS, NES and SNES.
-  Each is a ROM that reads the same state and draws it. Rough expectations,
-  not measured: Game Boy four shades, wireframe or a few dithered triangles,
-  a few frames a second; NES wireframe; DS textured triangles on its 3D
-  hardware; SNES a few hundred flat triangles (the Super FX chip is programmed
-  in its own assembly, so it comes last).
-- **The transition renderer** and the video.
+- **A Game Boy that keeps up**: 8.7 s per picture today (see above), and a
+  real Mario on it.
+- **The other stops**: renderers for the DS, NES and SNES. Each is a ROM that
+  reads the same state and draws it. Rough expectations, not measured: NES
+  wireframe; DS textured triangles on its 3D hardware; SNES a few hundred
+  flat triangles (the Super FX chip is programmed in its own assembly, so it
+  comes last).
 - **Levels and objects**: the GBA draws four levels, Mario, no objects. A
   state from another level cannot be drawn yet.
 - The view ROM still contains the unused movement code; a renderer-only link
@@ -208,6 +280,7 @@ have not explained (model difference or registration).
 
     make ladder-gba ROM=your.z64 MAP=sm64/build/us/sm64.us.map   # N64 -> states -> GBA -> build/n64/gba.mp4
     make ladder-route ROM=your.z64 MAP=...                       # both consoles in one picture -> build/n64/route.mp4
+    make ladder-route3                                           # after it: the Game Boy too -> build/n64/route3.mp4 (needs sdcc)
     make view            # build/demo/sm64view.gba
     make view-check      # the check above (about two minutes)
     ./build/mgba_runner build/demo/sm64demo.gba --keys demo/keys/view_check.keys --frames 2880 \

@@ -10,6 +10,31 @@ import numpy as np
 from PIL import Image
 
 GBA_TX, GBA_TY = 0.6, 0.4
+GB_TX, GB_TY = 0.625, 0.375          # the Game Boy view (gb/view.c): 160 x 96, focal length 128 pixels
+N64_LINES_DRAWN = 224                # the game draws 224 of its 240 lines (8 blank above and below)
+DMG = np.array([(155, 188, 15), (139, 172, 15), (48, 98, 48), (15, 56, 15)], np.uint8)  # its four shades, as its screen shows them
+
+
+def canvas(with_gb=False, width=720, fov_deg=45.0):
+    """the view all the consoles see: (half-extents, the N64's half-extents, canvas width, canvas height)"""
+    ty = math.tan(math.radians(fov_deg) / 2)
+    n64 = (ty * 4 / 3, ty)
+    ext = (min(n64[0], GBA_TX), min(n64[1] * N64_LINES_DRAWN / 240.0, GBA_TY))
+    if with_gb:
+        ext = (min(ext[0], GB_TX), min(ext[1], GB_TY))
+    return ext, n64, width, int(round(width * ext[1] / ext[0] / 2)) * 2
+
+
+def load_gb(path):
+    """a Game Boy picture (gb_runner, host_view): 96 x 160 shades, 0 light to 3 dark"""
+    raw = open(path, "rb").read()
+    return np.frombuffer(raw, np.uint8, 160 * 96, len(raw) - 160 * 96).reshape(96, 160)
+
+
+def to_canvas(a, ext, src_ext, cw, ch):
+    """a console's picture (any array, one entry per pixel) on the canvas, nearest pixel"""
+    u, v = sample_grid(cw, ch, ext, src_ext, a.shape[1], a.shape[0])
+    return a[v][:, u]
 
 
 def n64_extent(fov_deg=45.0):
