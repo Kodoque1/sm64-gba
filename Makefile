@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: view view-check ladder-states ladder-gba ladder-route ladder-route3 gb-view gb-profile all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check ladder-states ladder-gba ladder-route ladder-route3 ladder-demo gb-view gb-profile all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -666,6 +666,17 @@ ladder-route3: build/gb/sm64view.gb build/gb/host_view build/gb/gb_runner
 	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
 	    --gb build/gb/emu_g --gb-nomario build/gb/emu_h --states build/n64/states.bin --out build/n64/route3 \
 	    $(if $(DITHER),--dither $(DITHER),) --stills build/n64/route3_stills.jpg --video build/n64/route3.mp4
+
+# The demo's rule (after `make ladder-route3`): the frontiers are distances
+# from Mario, in the level. GB_MEMORY=live or a delay in game frames also shows
+# the Game Boy's side as it last drew it (see LADDER.md: it mostly has not).
+ladder-demo:
+	rm -rf build/n64/demo
+	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
+	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
+	    --gb build/gb/emu_g --gb-nomario build/gb/emu_h --states build/n64/states.bin --centre mario \
+	    $(if $(GB_MEMORY),--gb-memory $(GB_MEMORY) --gb-timing build/gb/emu_g.txt,) \
+	    --out build/n64/demo --video build/n64/demo.mp4
 
 # ---------- bench ----------
 # The demo with a built-in tour (demo/keys/bench.keys, by game frame) that

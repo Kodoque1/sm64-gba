@@ -26,6 +26,21 @@ the pixels its palette marks as Mario or shadow (GBA).
                     [--gb E --gb-nomario EH] --states states.bin --out DIR \\
                     [--stills FILE] [--video FILE] [--dither 0.5]
 
+Two more rules, for the demo:
+  --centre mario   the frontiers are distances from Mario, in the level, not from the camera:
+                   he carries a bubble of N64 through a GBA ring and a Game Boy world. The
+                   bubble breathes between 300 and 3000 units. Mario himself stays the N64's.
+  --gb-memory live (with --gb-timing, gb_runner's frames per picture)
+                   the Game Boy's part of the level is shown as the Game Boy last drew it. One
+                   Game Boy, as slow as it is: it starts a picture, finishes it seconds later,
+                   and only then starts the next, of the moment it is then. Each of its
+                   pictures is carried to the present view point by point (every pixel's place
+                   in the level is known from the N64's depth), so the level stays put and what
+                   moved since, Mario, stays where the Game Boy saw him. Where it has not looked
+                   yet, nothing is shown.
+  --gb-memory N    the same with every picture shown N game frames late: as many Game Boys as
+                   it takes, taking turns.
+
 --steps gives the first version instead: N64 and GBA only, ownership by class (sky, the GBA's
 four distance bands, Mario) in six steps; it needs no depth.
 """
@@ -66,6 +81,8 @@ RATIO = 2.5      # the Game Boy's frontier is this many times farther than the G
 
 BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], np.float32) / 16 + 1 / 32
 N64_INK, GBA_INK, GB_INK = (235, 235, 235), (120, 120, 120), (139, 172, 15)
+UNSEEN = (15, 56, 15)   # where the Game Boy has not looked yet: its darkest shade
+MEMORY_SOURCES = 8      # how many of its past pictures are searched, newest first
 
 
 def n64_to_canvas(img, mode=Image.BILINEAR):
@@ -122,6 +139,43 @@ def load_frame(k, a, state=None):
     return f
 
 
+def upsample(x):
+    return np.repeat(np.repeat(x, 2, axis=0), 2, axis=1)[:CH, :CW]
+
+
+_sources = {}
+
+
+def gb_source(s, a, states):
+    """a past Game Boy picture, the N64's distances of that moment, and that moment's camera"""
+    if s not in _sources:
+        if len(_sources) > 2 * MEMORY_SOURCES:
+            _sources.pop(next(iter(_sources)))
+        zb = L.load_depth(os.path.join(a.depth_nomario, "%06d.z" % s))
+        _sources[s] = (L.DMG[L.load_gb(os.path.join(a.gb, "%06d.pgm" % s))],
+                       L.depth_to_distance(zb, states[s]["level"]).astype(np.float32), L.camera_basis(states[s]))
+    return _sources[s]
+
+
+def gb_memory(points, sources, a, states):
+    """for each point of the level in view now, what the Game Boy last showed there"""
+    h, w = points.shape[:2]
+    out = np.empty((h, w, 3), np.uint8)
+    out[:] = UNSEEN
+    todo = np.ones((h, w), bool)
+    for s in sources:
+        pic, seen, basis = gb_source(s, a, states)
+        u, v, z = L.project(points, basis, (L.GB_TX, L.GB_TY))
+        un, vn, _ = L.project(points, basis, N64_EXT)
+        ok = todo & (z > 32) & (u >= 0) & (u < 1) & (v >= 0) & (v < 1) & (un >= 0) & (un < 1) & (vn >= 0) & (vn < 1)
+        sh, sw = seen.shape
+        then = seen[np.clip((vn * sh).astype(int), 0, sh - 1), np.clip((un * sw).astype(int), 0, sw - 1)]
+        ok &= z <= then * 1.04 + 15   # it was not hidden behind something at that moment
+        out[ok] = pic[np.clip((v * 96).astype(int), 0, 95), np.clip((u * 160).astype(int), 0, 159)][ok]
+        todo &= ~ok
+    return out
+
+
 def finish(f, gba_owns, gb_owns, mario):
     """the world from its owners, then Mario from his: 'N', 'G' or 'E' (the Game Boy)"""
     out = np.where(gba_owns[..., None], f["H"], f["Bn"])
@@ -174,10 +228,34 @@ def frontiers(t, with_gb):
 
 def compose_frontier(f, t, with_gb, dither, pattern):
     t1, t2 = frontiers(t, with_gb)
-    gba_owns = beyond(f["dist"], t1, dither, pattern)
-    gb_owns = beyond(f["dist"], t2, dither, pattern) if with_gb else None
+    rule = f.get("rule", f["dist"])  # the distance the frontiers cut: from the camera, or from Mario
+    gba_owns = beyond(rule, t1, dither, pattern)
+    gb_owns = beyond(rule, t2, dither, pattern) if with_gb else None
     m = f["mario_dist"]
-    return finish(f, gba_owns, gb_owns, "E" if with_gb and m > t2 else "G" if m > t1 else "N")
+    mario = "E" if with_gb and m > t2 else "G" if m > t1 else "N"
+    if mario == "E" and f.get("memory"):
+        mario = "G"  # the Game Boy's side is the past; Mario now is not in it
+    return finish(f, gba_owns, gb_owns, mario)
+
+
+def place_and_memory(f, k, a, states, sources):
+    """the two demo rules, both from where each pixel is in the level (at half the canvas's resolution)"""
+    half = f["dist"][::2, ::2]
+    points = L.unproject(half, EXT, L.camera_basis(states[k]))
+    if a.centre == "mario":
+        p = states[k]["gfx_pos"]
+        away = np.linalg.norm(points - np.array([p[0], p[1] + 60.0, p[2]]), axis=2).astype(np.float32)
+        away[~np.isfinite(half)] = np.inf
+        f["rule"] = upsample(away)
+        f["mario_dist"] = 0.0
+    if sources is not None:
+        f["EH"] = upsample(gb_memory(points, sources, a, states))
+        f["memory"] = True
+
+
+def breath(i):
+    """the N64 bubble's radius at frame i: between 300 and 3000 units, 10 s there and back"""
+    return 300.0 * 10 ** (0.5 + 0.5 * math.cos(2 * math.pi * i / 300.0))
 
 
 def sweep_at(i, far, with_gb):
@@ -237,7 +315,38 @@ def steps_text(stage):
     return "sky %s   far level %s   near level %s   Mario %s" % tuple(NAMES[x] for x in stage)
 
 
-_a = _states = _cuts = _pattern = None
+_a = _states = _cuts = _pattern = _memory = None
+
+
+def gb_schedule(a, states, cuts):
+    """per frame, the Game Boy pictures that exist by then (newest first), or None without --gb-memory"""
+    if not a.gb_memory or not a.gb:
+        return None
+    out = [[] for _ in states]
+    for c0, c1 in zip(cuts[:-1], cuts[1:]):
+        if a.gb_memory == "live":
+            took = {int(l.split()[0]): int(l.split()[1]) for l in open(a.gb_timing) if l.strip()}
+            pics, t = [], float(c0)
+            while t < c1:
+                s = int(math.ceil(t))
+                if s >= c1:
+                    break
+                t = s + took[s] / 59.73 * 30.0  # Game Boy frames to game frames
+                pics.append((s, t))
+            for k in range(c0, c1):
+                out[k] = [s for s, done in pics if done <= k][-MEMORY_SOURCES:][::-1]
+        else:
+            for k in range(c0 + int(a.gb_memory), c1):  # the newest picture that is ready, and one per second before it
+                out[k] = [x for x in range(k - int(a.gb_memory), c0 - 1, -30)][:MEMORY_SOURCES]
+    return out
+
+
+def demo_text(t, sources, k, a):
+    text = ("N64 within %d units of Mario, GBA to %d, Game Boy beyond" % (round(t), round(t * RATIO))
+            if a.centre == "mario" else frontier_text(t, True))
+    if sources is not None:
+        text += "  |  Game Boy: " + ("as of %.1f s ago" % ((k - sources[0]) / 30.0) if sources else "nothing drawn yet")
+    return text
 
 
 def render(k):
@@ -251,16 +360,22 @@ def render(k):
     else:
         gb = bool(a.gb)
         far = L.LEVEL_PLANES[_states[k]["level"]][1]
-        t = sweep_at(k - _cuts[seg], far, gb)
+        t = breath(k - _cuts[seg]) if a.centre == "mario" else sweep_at(k - _cuts[seg], far, gb)
         f = load_frame(k, a, _states[k])
+        sources = _memory[k] if _memory is not None else None
+        if a.centre == "mario" or sources is not None:
+            place_and_memory(f, k, a, _states, sources)
         img, share = compose_frontier(f, t, gb, a.dither, _pattern)
-        im = strip(img, frontier_text(t, gb), frontiers(t, gb) + (f["mario_dist"], far))
+        if a.centre == "mario" or sources is not None:
+            im = strip(img, demo_text(t, sources, k, a))
+        else:
+            im = strip(img, frontier_text(t, gb), frontiers(t, gb) + (f["mario_dist"], far))
     im.save(os.path.join(a.out, "%06d.jpg" % k), quality=92)
     return share
 
 
 def main():
-    global _a, _states, _cuts, _pattern, EXT, N64_EXT, CW, CH
+    global _a, _states, _cuts, _pattern, _memory, EXT, N64_EXT, CW, CH
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n64", required=True)
     ap.add_argument("--n64-nomario", required=True)
@@ -273,11 +388,15 @@ def main():
     ap.add_argument("--states", required=True, help="the state stream (the cycle restarts at each level change)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", action="store_true", help="the first version: six steps by class, N64 and GBA")
+    ap.add_argument("--centre", choices=["camera", "mario"], default="camera", help="what the frontiers are distances from")
+    ap.add_argument("--gb-memory", help="'live' or a delay in game frames: show the Game Boy's side as it last drew it")
+    ap.add_argument("--gb-timing", help="gb_runner's output (frames per picture), for --gb-memory live")
     ap.add_argument("--dither", type=float, default=0.5,
                     help="width of a frontier's band, in octaves of distance (0: hard frontiers)")
     ap.add_argument("--stills", help="six pictures of the state given by --still-state, side by side")
     ap.add_argument("--still-state", type=int, default=120)
     ap.add_argument("--video")
+    ap.add_argument("--frames", help="render only these states (comma separated) into --out, as the video would show them")
     a = ap.parse_args()
     if not a.steps and not (a.depth and a.depth_nomario):
         ap.error("the frontiers need --depth and --depth-nomario (or use --steps)")
@@ -289,6 +408,10 @@ def main():
     count = len(states)
     _a, _states, _pattern = a, states, dither_pattern()
     _cuts = [0] + [k for k in range(1, count) if states[k]["level"] != states[k - 1]["level"]] + [count]
+    _memory = gb_schedule(a, states, _cuts)
+    if _memory is not None and a.gb_memory == "live":
+        made = sorted({s for per in _memory for s in per})
+        print("one Game Boy, live: %d pictures in %d game frames (states %s)" % (len(made), count, " ".join(map(str, made))))
 
     if a.stills:
         k = a.still_state
@@ -306,6 +429,10 @@ def main():
         for i, t in enumerate(tiles):
             sheet.paste(t, ((i % 3) * CW, (i // 3) * (CH + BAR)))
         sheet.save(a.stills, quality=90)
+
+    if a.frames:
+        for k in a.frames.split(","):
+            render(int(k))
 
     if a.video:
         with multiprocessing.Pool() as pool:

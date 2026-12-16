@@ -299,6 +299,44 @@ Game Boy (snow and sky are both at the light end); Mario is about 20 pixels
 tall there, unlit, and always on top; the N64's snowflakes and HUD stay on
 top of the Game Boy's side.
 
+### The demo's rules: a console is a place; far is the past (`make ladder-demo`)
+
+Decided with the owner after the three-console sweep: the demo video uses
+rules about the level and about time, and an exploded view of the mechanism
+is kept for a later explainer, not the demo.
+
+Both rest on knowing where each pixel is in the level: the N64's depth, carried
+back along the pixel's direction from the state's camera
+(`ladder_common.unproject`). Checked on Mario (`tools/ladder_depth_check.py`,
+third check): the place found on his pixels is 35 units from where the state
+puts his middle (median; 90% within 66; he is about 160 tall), with no
+offset to one side (+2, -9, +1).
+
+- **A console is a place** (`--centre mario`): the frontiers are distances
+  from Mario in the level, not from the camera. He carries a bubble of N64
+  through a ring of GBA and a Game Boy world; the bubble breathes between 300
+  and 3000 units. Because it is a sphere in the level, it climbs walls and
+  crosses water as a circle would not on a screen. This works as it is, and
+  is what `make ladder-demo` renders.
+- **Far is the past** (`--gb-memory`): the Game Boy's side shown as the Game
+  Boy last drew it, each of its past pictures carried to the present view
+  point by point, with a test that the point was not hidden then. Built and
+  tried, and it does not hold up on this footage:
+  - one Game Boy, as slow as it is (`live`), finishes 6 pictures in the 1555
+    frames of the two demos; its side of the level is almost all "not looked
+    at yet";
+  - with every picture available 7.2 s late (as many Game Boys as it takes,
+    taking turns) and eight seconds of them searched, still mostly empty: in
+    these demos Mario slides and runs, and 7 s earlier the camera was looking
+    at something else (in one stretch it moves 680 units in half a second);
+  - half a second late fills most of it (96% of the points of the level pass
+    the test at one sampled frame, 72% of the sky).
+  The carrying itself is right (a picture carried onto its own moment puts
+  every point at its own distance, ratio 1.000). What is wrong is the
+  premise at 7 s. It needs a Game Boy an order of magnitude faster, calm
+  footage (the controller script, a slow camera), or a narrower claim: only
+  Mario's past self on the Game Boy, the level in the present.
+
 ## What does not exist yet
 
 - **Labels from the N64 side beyond distance** (which of its pixels are sky,

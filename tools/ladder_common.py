@@ -135,3 +135,36 @@ def view_distance(state, point):
     p = ((state["cam_pitch"] + 32768) % 65536 - 32768) * math.pi / 32768
     f = (-math.cos(p) * math.sin(y), -math.sin(p), -math.cos(p) * math.cos(y))
     return sum((point[i] - state["cam"][i]) * f[i] for i in range(3))
+
+
+# ---------- where a pixel is in the level ----------
+
+def camera_basis(state):
+    """the camera of a state: position and the right, up and forward directions (world space)"""
+    y = state["cam_yaw"] * math.pi / 32768
+    p = ((state["cam_pitch"] + 32768) % 65536 - 32768) * math.pi / 32768
+    f = np.array([-math.cos(p) * math.sin(y), -math.sin(p), -math.cos(p) * math.cos(y)])
+    r = np.cross(f, [0.0, 1.0, 0.0])
+    r /= np.linalg.norm(r)
+    return np.array(state["cam"], float), r, np.cross(r, f), f
+
+
+def unproject(dist, ext, basis):
+    """world position of every pixel of a picture with half-extents ext, from its distance
+    along the view direction (infinite: a point very far away in that direction)"""
+    cam, r, u, f = basis
+    h, w = dist.shape
+    x = ((np.arange(w) + 0.5) / w * 2 - 1) * ext[0]
+    y = -((np.arange(h) + 0.5) / h * 2 - 1) * ext[1]
+    d = np.where(np.isfinite(dist), dist, 1e7)
+    return cam + d[..., None] * (f + x[None, :, None] * r + y[:, None, None] * u)
+
+
+def project(points, basis, ext):
+    """where world points fall in a picture with half-extents ext: (across, down) as fractions
+    of the picture, and the distance along the view direction"""
+    cam, r, u, f = basis
+    v = points - cam
+    z = v @ f
+    zs = np.where(np.abs(z) < 1e-6, 1e-6, z)
+    return 0.5 + 0.5 * (v @ r) / zs / ext[0], 0.5 - 0.5 * (v @ u) / zs / ext[1], z
