@@ -42,7 +42,8 @@
  *                       clock; the mailbox always holds the newest state that has
  *                       arrived, and the ROM takes it when it is free. Prints, per
  *                       picture shown, "state time-of-day"; ends when no state has
- *                       arrived for 20 seconds.
+ *                       arrived for 20 seconds (--mail-idle S: for S seconds; the game
+ *                       takes longer than that between two of its demos).
  *   --mail-flags N      with --mail-play: set these MAIL_FLAG_* bits in every
  *                       state (1: draw the scene without Mario)
  *   --mail-index DIR    with --mail-play: what the view ROM drew for each
@@ -387,6 +388,8 @@ int main(int argc, char **argv) {
             mailCapture = argv[++i];
         } else if (strcmp(argv[i], "--mail-live") == 0) {
             mailLive = 1;
+        } else if (strcmp(argv[i], "--mail-idle") == 0 && i + 1 < argc) {
+            liveIdle = atof(argv[++i]);
         } else if (strcmp(argv[i], "--mail-clock") == 0 && i + 1 < argc) {
             mailClock = atol(argv[++i]);
         } else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) {
