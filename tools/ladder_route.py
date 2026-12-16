@@ -8,8 +8,9 @@ The frontier is a distance from the camera. The N64 emulator gives the distance 
 (its depth picture, m64_runner --depth); whatever is farther than the frontier is the GBA's,
 whatever is nearer is the N64's. Mario changes console as a whole, when the frontier crosses
 him. Moving the frontier from beyond the far plane to the camera hands the picture over
-continuously, the sky first. With --dither the frontier is a band in which the two consoles
-alternate in an ordered pattern on the GBA's pixel grid; each pixel is still one console's.
+continuously, the sky first. The frontier is a band (--dither, half an octave of distance by
+default) in which the two consoles alternate in an ordered pattern on the GBA's pixel grid;
+each pixel is still one console's. --dither 0 gives a hard frontier.
 
 Each console is run twice on the same states, with and without Mario:
   N64  --shots --depth, with and without --no-mario   (the game's states are identical in both)
@@ -19,7 +20,7 @@ two runs differ (in depth, or in colour for his shadow); what the GBA draws for 
 pixels its palette marks as Mario or shadow.
 
     ladder_route.py --n64 A --n64-nomario B --depth ZA --depth-nomario ZB --gba G --gba-nomario H \\
-                    --states states.bin --out DIR [--stills FILE] [--video FILE] [--dither 0.35]
+                    --states states.bin --out DIR [--stills FILE] [--video FILE] [--dither 0.5]
 
 --steps gives the first version instead: ownership by class (sky, the GBA's four distance
 bands, Mario) in six steps; it needs no depth.
@@ -238,7 +239,8 @@ def main():
     ap.add_argument("--states", required=True, help="the state stream (the cycle restarts at each level change)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", action="store_true", help="the first version: six steps by class")
-    ap.add_argument("--dither", type=float, default=0.0, help="width of the frontier's band, in octaves of distance")
+    ap.add_argument("--dither", type=float, default=0.5,
+                    help="width of the frontier's band, in octaves of distance (0: a hard frontier)")
     ap.add_argument("--stills", help="six pictures of the state given by --still-state, side by side")
     ap.add_argument("--still-state", type=int, default=120)
     ap.add_argument("--video")

@@ -167,10 +167,12 @@ distance, 5.2 s each way). The stages remain as `ladder_route.py --steps`.
   side of the frontier.
 - **Mario** changes console as a whole, when the frontier passes the median
   distance of his pixels. So does nothing else yet: the GBA draws no objects.
-- **`--dither W`** (`make ladder-route DITHER=0.5`): the frontier becomes a
-  band W octaves of distance wide in which the two consoles alternate in a
-  4 x 4 ordered pattern whose cells are the GBA's pixels. Each pixel is still
-  one console's. A wall facing the camera then dissolves instead of flipping.
+- **The frontier is dithered** (`--dither W`, default 0.5): it is a band W
+  octaves of distance wide in which the two consoles alternate in a 4 x 4
+  ordered pattern whose cells are the GBA's pixels. Each pixel is still one
+  console's. A wall facing the camera then dissolves instead of flipping.
+  The owner compared this with a hard frontier (`make ladder-route DITHER=0`)
+  and chose the dithered one for the demo video: more pleasing to the eye.
 - The sky is at no distance, so it changes hands in one frame when the
   frontier leaves the far plane (or dissolves over the band with `--dither`).
 
