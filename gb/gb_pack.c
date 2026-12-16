@@ -25,11 +25,23 @@ static double lightness(unsigned rgb15) {
     return (0.5 * (0.299 * r + 0.587 * g + 0.114 * b) + 0.5 * m) / 31.0;
 }
 
-/* each level's own range of lightness is spread over all the grey levels */
-static double sLo, sHi;
+/* Each level's own colours are spread over all the grey levels: half by where
+ * a colour's lightness lies in the level's range, half by its rank among the
+ * level's triangles (and its sky, counted as a sixth of them). Rank is what
+ * keeps a level of near-whites, snow under a pale sky, from coming out as one
+ * shade. */
+static double sLo, sHi, sVal[1200], sWeight[1200];
+static int sCount;
 
 static u8 level_of(unsigned rgb15) {
-    double y = (lightness(rgb15) - sLo) / (sHi - sLo);
+    double x = lightness(rgb15), below = 0, same = 0, all = 0, y;
+    int i;
+    for (i = 0; i < sCount; i++) {
+        all += sWeight[i];
+        if (sVal[i] < x - 1e-9) below += sWeight[i];
+        else if (sVal[i] < x + 1e-9) same += sWeight[i];
+    }
+    y = 0.5 * (x - sLo) / (sHi - sLo) + 0.5 * (below + 0.5 * same) / all;
     int l = (int) floor((V_LEVELS - 1) * (1.0 - y) + 0.5);
     return (u8) (l < 0 ? 0 : l > V_LEVELS - 1 ? V_LEVELS - 1 : l);
 }
@@ -94,10 +106,17 @@ static int pack(const char *in, const char *out) {
         memset(b, 0, 0x4000);
         sLo = 1.0;
         sHi = 0.0;
+        sCount = 0;
         for (i = 0; i < 16; i++) {
             double y = lightness(L->sky[i]);
             if (y < sLo) sLo = y;
             if (y > sHi) sHi = y;
+            sVal[sCount] = y;
+            sWeight[sCount++] = L->numTris / 96.0;
+        }
+        for (i = 0; i < L->numTris; i++) {
+            sVal[sCount] = lightness(L->pal[L->tris[i].color]);
+            sWeight[sCount++] = 1.0;
         }
         for (i = 0; i < L->numTris; i++) { /* the colours the level uses, in all four fog bands */
             int k;

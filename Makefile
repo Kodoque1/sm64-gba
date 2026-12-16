@@ -672,13 +672,14 @@ ladder-route3: build/gb/sm64view.gb build/gb/host_view build/gb/gb_runner
 # adds the Game Boy's Mario as late as the Game Boy is; GB_MEMORY=... shows its
 # whole side as it last drew it. See LADDER.md for why neither shows much on
 # the game's own demos.
+DEMO_ORDER ?= 1,0
 ladder-demo:
 	rm -rf build/n64/demo
 	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
 	    --depth build/n64/z_a --depth-nomario build/n64/z_b --gba build/n64/gba_g --gba-nomario build/n64/gba_h \
 	    --gb build/gb/emu_g --gb-nomario build/gb/emu_h --states build/n64/states.bin --centre mario \
 	    $(if $(GB_MEMORY),--gb-memory $(GB_MEMORY),) $(if $(GB_GHOST),--gb-ghost $(GB_GHOST),) \
-	    --gb-timing build/gb/emu_g.txt \
+	    --gb-timing build/gb/emu_g.txt $(if $(DEMO_ORDER),--order $(DEMO_ORDER),) \
 	    --out build/n64/demo --video build/n64/demo.mp4
 
 # ---------- bench ----------

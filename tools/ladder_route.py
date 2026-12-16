@@ -28,8 +28,9 @@ the pixels its palette marks as Mario or shadow (GBA).
 
 Two more rules, for the demo:
   --centre mario   the frontiers are distances from Mario, in the level, not from the camera:
-                   he carries a bubble of N64 through a GBA ring and a Game Boy world. The
-                   bubble breathes between 300 and 3000 units. Mario himself stays the N64's.
+                   he carries a bubble of N64 through a GBA ring and a Game Boy world. One arc
+                   over the video: all N64, the bubble closes in, breathes, and at the end
+                   closes on Mario altogether until everything is the Game Boy's.
   --gb-memory live (with --gb-timing, gb_runner's frames per picture)
                    the Game Boy's part of the level is shown as the Game Boy last drew it. One
                    Game Boy, as slow as it is: it starts a picture, finishes it seconds later,
@@ -258,7 +259,7 @@ def place_and_memory(f, k, a, states, sources):
         away = np.linalg.norm(points - np.array([p[0], p[1] + 60.0, p[2]]), axis=2).astype(np.float32)
         away[~np.isfinite(half)] = np.inf
         f["rule"] = upsample(away)
-        f["mario_dist"] = 0.0
+        f["mario_dist"] = 80.0  # he is the N64's until the bubble is smaller than he is
     if sources is not None:
         f["EH"] = upsample(gb_memory(points, sources, a, states))
         f["memory"] = True
@@ -299,9 +300,24 @@ def gb_ghosts(img, f, k, a, states, sources):
     return shown
 
 
-def breath(i):
-    """the N64 bubble's radius at frame i: between 300 and 3000 units, 10 s there and back"""
-    return 300.0 * 10 ** (0.5 + 0.5 * math.cos(2 * math.pi * i / 300.0))
+def bubble(k, count):
+    """The N64 bubble's radius at frame k of the demo, one arc over the whole video: all N64
+    for a moment; the bubble closes in on Mario; it breathes between 380 and 950 units; at
+    the end it closes on him altogether (he goes to the GBA, then to the Game Boy with the
+    rest), and the last second and a half are all Game Boy."""
+    t, total = k / 30.0, count / 30.0
+
+    def breathing(x):
+        return 380.0 * (950.0 / 380.0) ** (0.5 - 0.5 * math.cos(2 * math.pi * (x - 5.0) / 8.0))
+    if t < 1.5:
+        return math.inf
+    if t < 5.0:
+        return 6000.0 * (380.0 / 6000.0) ** ((t - 1.5) / 3.5)
+    if t < total - 7.5:
+        return breathing(t)
+    if t < total - 1.5:
+        return breathing(total - 7.5) * (12.0 / breathing(total - 7.5)) ** ((t - (total - 7.5)) / 6.0)
+    return 0.0
 
 
 def sweep_at(i, far, with_gb):
@@ -361,7 +377,7 @@ def steps_text(stage):
     return "sky %s   far level %s   near level %s   Mario %s" % tuple(NAMES[x] for x in stage)
 
 
-_a = _states = _cuts = _pattern = _memory = _ghosts = None
+_a = _states = _cuts = _pattern = _memory = _ghosts = _timeline = None
 
 
 def ghost_schedule(a, states, cuts):
@@ -413,15 +429,17 @@ def gb_schedule(a, states, cuts):
 
 
 def demo_text(t, sources, k, a):
-    text = ("N64 within %d units of Mario, GBA to %d, Game Boy beyond" % (round(t), round(t * RATIO))
-            if a.centre == "mario" else frontier_text(t, True))
+    text = (frontier_text(t, True) if a.centre != "mario" or t == math.inf or t <= 0 else
+            "N64 within %d units of Mario, GBA to %d, Game Boy beyond" % (round(t), round(t * RATIO)))
     if sources is not None:
         text += "  |  Game Boy: " + ("as of %.1f s ago" % ((k - sources[0]) / 30.0) if sources else "nothing drawn yet")
     return text
 
 
-def render(k):
+def render(j):
+    """frame j of the video: the state the timeline puts there"""
     a = _a
+    k = _timeline[j]
     seg = max(i for i in range(len(_cuts) - 1) if _cuts[i] <= k)
     if a.steps:
         pos = (k - _cuts[seg]) / max(1, _cuts[seg + 1] - _cuts[seg])
@@ -431,7 +449,7 @@ def render(k):
     else:
         gb = bool(a.gb)
         far = L.LEVEL_PLANES[_states[k]["level"]][1]
-        t = breath(k - _cuts[seg]) if a.centre == "mario" else sweep_at(k - _cuts[seg], far, gb)
+        t = bubble(j, len(_states)) if a.centre == "mario" else sweep_at(k - _cuts[seg], far, gb)
         f = load_frame(k, a, _states[k])
         sources = _memory[k] if _memory is not None else None
         if a.centre == "mario" or sources is not None:
@@ -449,12 +467,12 @@ def render(k):
             im = strip(img, text)
         else:
             im = strip(img, frontier_text(t, gb), frontiers(t, gb) + (f["mario_dist"], far))
-    im.save(os.path.join(a.out, "%06d.jpg" % k), quality=92)
+    im.save(os.path.join(a.out, "%06d.jpg" % j), quality=92)
     return share
 
 
 def main():
-    global _a, _states, _cuts, _pattern, _memory, _ghosts, EXT, N64_EXT, CW, CH
+    global _a, _states, _cuts, _pattern, _memory, _ghosts, _timeline, EXT, N64_EXT, CW, CH
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--n64", required=True)
     ap.add_argument("--n64-nomario", required=True)
@@ -476,6 +494,7 @@ def main():
     ap.add_argument("--stills", help="six pictures of the state given by --still-state, side by side")
     ap.add_argument("--still-state", type=int, default=120)
     ap.add_argument("--video")
+    ap.add_argument("--order", help="the levels' stretches of the state stream in this order in the video, e.g. 1,0")
     ap.add_argument("--frames", help="render only these states (comma separated) into --out, as the video would show them")
     a = ap.parse_args()
     if not a.steps and not (a.depth and a.depth_nomario):
@@ -488,6 +507,8 @@ def main():
     count = len(states)
     _a, _states, _pattern = a, states, dither_pattern()
     _cuts = [0] + [k for k in range(1, count) if states[k]["level"] != states[k - 1]["level"]] + [count]
+    stretches = [list(range(c0, c1)) for c0, c1 in zip(_cuts[:-1], _cuts[1:])]
+    _timeline = [k for i in ([int(x) for x in a.order.split(",")] if a.order else range(len(stretches))) for k in stretches[i]]
     _ghosts = ghost_schedule(a, states, _cuts)
     _memory = gb_schedule(a, states, _cuts)
     if _memory is not None and a.gb_memory == "live":
@@ -513,11 +534,11 @@ def main():
 
     if a.frames:
         for k in a.frames.split(","):
-            render(int(k))
+            render(_timeline.index(int(k)))
 
     if a.video:
         with multiprocessing.Pool() as pool:
-            share = np.array(pool.map(render, range(count), chunksize=16))
+            share = np.array(pool.map(render, range(len(_timeline)), chunksize=16))
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", os.path.join(a.out, "%06d.jpg"),
                         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", a.video], check=True)
         print("%d frames; mean share of the picture: N64 %.2f, GBA %.2f, Game Boy %.2f" % ((count,) + tuple(share.mean(axis=0))))

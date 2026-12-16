@@ -29,7 +29,7 @@
  *   --no-mario   the game does not draw Mario (his model's scale is set to
  *                zero and his shadow made transparent; the simulation is not
  *                touched: the states are the same)
- *   --no-hud     the game does not draw its HUD
+ *   --no-hud     the game does not draw its HUD, nor any text on the picture
  *   --log FILE   one line per game frame: frame, the emulator's video
  *                interrupt count, level number, Mario's action and position,
  *                the game's field of view in degrees, whether a state was written
@@ -384,7 +384,28 @@ static void on_display_list(unsigned char *rdram) {
             }
         }
     }
-    if (sNoHud) w16(addr("gHudDisplay") + addr("hud_flags"), 0);
+    if (sNoHud) {
+        /* The HUD's meter goes with its flags. Its digits and icons, and the
+         * demo's "PRESS START", are textured rectangles written straight into
+         * the frame's display list: those are blanked here, on their way to
+         * the graphics chip (a rectangle is three commands in this microcode).
+         * The game never reads its display list back, and the states must
+         * come out the same as without this; the Makefile checks that. */
+        uint32_t task, pc;
+        int n;
+        w16(addr("gHudDisplay") + addr("hud_flags"), 0);
+        if (sVideoDmem != NULL && sVideoDmem() != NULL) {
+            memcpy(&task, sVideoDmem() + 0xFC0 + 48, 4);
+            pc = task & 0x7FFFFF;
+            for (n = 0; n < 200000; n++, pc += 8) {
+                uint32_t op = r32(pc) >> 24;
+                if (op == 0xB8) break;
+                if (op == 0xE4 || op == 0xE5 || op == 0xB4 || op == 0xB3) {
+                    memset(sRdram + (pc & 0x7FFFFC), 0, 8);
+                }
+            }
+        }
+    }
     sLastTimer = timer;
     if (sLog != NULL) {
         fprintf(sLog, "%ld vi %u level %d action %08x pos %.1f %.1f %.1f timer %u fov %.3f %s\n", sFrame, sVi, levelNum, action,

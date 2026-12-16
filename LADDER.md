@@ -195,8 +195,10 @@ the ROM draws it and answers with `ack`.
   the repository; `*.gb` is ignored like `*.gba`.
 - **Picture**: 160 x 96 pixels (20 x 12 tiles, dark bars above and below), 4
   shades. A level's colours become 13 grey levels (the 4 shades and 2 x 2
-  ordered dither between them) by lightness, each level's own range spread
-  over all of them; the lightest is kept for the sky.
+  ordered dither between them), each level's own colours spread over all of
+  them: half by lightness within the level's range, half by rank among its
+  triangles (added for the demo: by lightness alone, the snow level came out
+  as one pale shade); the lightest is never given to the ground.
 - **How, on an 8-bit CPU** (`gb/view.c`): frustum |x| <= 5/8 z, |y| <= 3/8 z,
   so the focal length is 128 pixels and projecting is an 8-step division;
   rotations by sines of 8 fractional bits; every polygon clipped to the
@@ -314,10 +316,24 @@ offset to one side (+2, -9, +1).
 
 - **A console is a place** (`--centre mario`): the frontiers are distances
   from Mario in the level, not from the camera. He carries a bubble of N64
-  through a ring of GBA and a Game Boy world; the bubble breathes between 300
-  and 3000 units. Because it is a sphere in the level, it climbs walls and
-  crosses water as a circle would not on a screen. This works as it is, and
-  is what `make ladder-demo` renders.
+  through a ring of GBA and a Game Boy world. Because it is a sphere in the
+  level, it climbs walls and crosses water as a circle would not on a
+  screen. This works, and the owner chose to finish the demo on it alone:
+  `make ladder-demo` renders one arc over the two demos (52 s), Cool Cool
+  Mountain first and Whomp's Fortress last (`DEMO_ORDER`; the game plays them
+  the other way round, but the fortress has the contrast for the Game Boy's
+  ending): all N64 for a second and a half; the bubble closes in from 6000
+  units to 380; it breathes between 380 and 950; in the last seconds it
+  closes on Mario altogether (he goes to the GBA when it is smaller than he
+  is, then to the Game Boy with everything else), and the video ends all Game
+  Boy. Over the video the N64 draws 37% of the pixels, the GBA 27%, the Game
+  Boy 37%. Not in it: sound (the runner uses no audio plugin), objects on the
+  two lower consoles (trees, coins and snowmen exist only inside the bubble).
+- **For the demo, the N64 draws no HUD and no text** (`m64_runner --no-hud`):
+  the digits, icons and the attract mode's "PRESS START" are textured
+  rectangles in the frame's display list, and the runner blanks those
+  commands on their way to the graphics chip. The game never reads the list
+  back; the states stay byte-identical (the Makefile compares them).
 - **Far is the past** (`--gb-memory`): the Game Boy's side shown as the Game
   Boy last drew it, each of its past pictures carried to the present view
   point by point, with a test that the point was not hidden then. Built and
