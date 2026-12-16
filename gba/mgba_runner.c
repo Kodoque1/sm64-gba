@@ -32,6 +32,11 @@
  *   --mail-hash FILE    with either: one line per state, "index hash" of the
  *                       picture that shows it
  *   --mail-capture DIR  with either: that picture as DIR/NNNNNN.ppm
+ *   --mail-clock N      with --mail-play: live timing. A state arrives every N
+ *                       frames whether or not the last was shown; the ROM
+ *                       takes the newest when it is free. Prints, per picture
+ *                       shown, "state frames-since-the-last-picture
+ *                       states-behind-the-newest cycles", and a summary.
  *   --mail-flags N      with --mail-play: set these MAIL_FLAG_* bits in every
  *                       state (1: draw the scene without Mario)
  *   --mail-index DIR    with --mail-play: what the view ROM drew for each
@@ -326,6 +331,8 @@ int main(int argc, char **argv) {
     FILE *mailFile = NULL, *mailHash = NULL;
     uint32_t mailSeq = 0;
     long mailCount = 0, mailWait = 0;
+    long mailClock = 0, clockFrame = 0, clockShown = 0, clockLate = 0, clockLastFrame = -1, clockGaps[8] = { 0 };
+    uint32_t clockAck = 0;
     struct MailState mailState;
     int mailPending = 0, mailEnd = 0;
     unsigned mailFlags = 0;
@@ -359,6 +366,8 @@ int main(int argc, char **argv) {
             mailPlay = argv[++i];
         } else if (strcmp(argv[i], "--mail-capture") == 0 && i + 1 < argc) {
             mailCapture = argv[++i];
+        } else if (strcmp(argv[i], "--mail-clock") == 0 && i + 1 < argc) {
+            mailClock = atol(argv[++i]);
         } else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) {
             mailFlags = (unsigned) atol(argv[++i]);
         } else if (strcmp(argv[i], "--mail-index") == 0 && i + 1 < argc) {
@@ -428,6 +437,35 @@ int main(int argc, char **argv) {
         if (sNumKeyRanges > 0) {
             core->setKeys(core, keys_for_frame(frames));
         }
+        /* --mail-clock N: the states arrive as they would live, one every N frames, whether or not
+         * the ROM has shown the last one. It takes the newest when it is free; the others are lost. */
+        if (mailPlay != NULL && mailClock > 0 && mail_get(core, offsetof(struct Mailbox, magic)) == MAILBOX_MAGIC) {
+            if (clockFrame++ % mailClock == 0) {
+                if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
+                    mailState.flags |= mailFlags;
+                    mail_write_state(core, &mailState);
+                    core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, ++mailSeq);
+                } else {
+                    mailEnd = 1;
+                    continue;
+                }
+            }
+            core->runFrame(core);
+            sFrameCounter++;
+            frames++;
+            if (mail_get(core, offsetof(struct Mailbox, ack)) != clockAck) {
+                long gap = clockLastFrame < 0 ? 0 : frames - clockLastFrame;
+                clockAck = mail_get(core, offsetof(struct Mailbox, ack));
+                /* state (ack - 1), on screen (mailSeq - ack) states behind the newest */
+                printf("%u %ld %ld %u\n", clockAck - 1, gap, (long) (mailSeq - clockAck), mail_get(core, offsetof(struct Mailbox, renderCycles)));
+                if (mailIndex != NULL) write_index(core, mailIndex, (long) clockAck - 1);
+                clockGaps[gap > 7 ? 7 : gap]++;
+                clockLate += mailSeq - clockAck;
+                clockShown++;
+                clockLastFrame = frames;
+            }
+            continue;
+        }
         /* the view ROM: once it has started and shown the previous state, hand it the next one */
         if (mailPlay != NULL && !mailPending && mail_get(core, offsetof(struct Mailbox, magic)) == MAILBOX_MAGIC) {
             if (mail_get(core, offsetof(struct Mailbox, role)) != MAIL_ROLE_VIEW) {
@@ -491,7 +529,13 @@ int main(int argc, char **argv) {
     }
     if (mailHash != NULL) fclose(mailHash);
     if (mailFile != NULL) fclose(mailFile);
-    if (mailRecord != NULL || mailPlay != NULL) {
+    if (mailClock > 0) {
+        fprintf(stderr, "mgba_runner: live timing, a state every %ld frames: %u states sent, %ld shown, %ld lost; "
+                "frames between pictures: 1:%ld 2:%ld 3:%ld 4:%ld more:%ld; states behind the newest when shown: %.2f on average\n",
+                mailClock, (unsigned) mailSeq, clockShown, (long) mailSeq - clockShown, clockGaps[1], clockGaps[2], clockGaps[3], clockGaps[4],
+                clockGaps[5] + clockGaps[6] + clockGaps[7], clockShown ? (double) clockLate / clockShown : 0.0);
+        sDone = mailEnd;
+    } else if (mailRecord != NULL || mailPlay != NULL) {
         fprintf(stderr, "mgba_runner: %ld states %s\n", mailCount, mailRecord != NULL ? "recorded" : "shown");
         sDone = mailRecord != NULL || mailEnd;
     }
