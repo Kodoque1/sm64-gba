@@ -666,6 +666,14 @@ use at most 5,422 nodes and 1,067 surfaces. The collision cache adds 45 KB
 16 KB to 64 bytes). A full port would size the pools per level, keeping
 headroom for object surfaces, which frees about 70 KB.
 
+## The ladder (in progress)
+
+A second project built on this one: the same moment of the game drawn by a
+line of Nintendo consoles, with the game itself running on an N64 emulator.
+Its first piece is here: a view ROM that only draws the state it is handed
+(`make view`), checked picture for picture against the demo
+(`make view-check`). Design and state of the work: [LADDER.md](LADDER.md).
+
 ## Suggested next steps
 
 1. **Objects.** The decomp's object system on top of the same harness:
