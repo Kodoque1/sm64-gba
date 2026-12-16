@@ -26,6 +26,11 @@
  *                matrix from the part's own coordinates to the view (struct
  *                MailPose, demo/mailbox.h). FILE 2 is tools/mario_parts.py's
  *                table of his display lists.
+ *   --audio FILE --audio-index FILE
+ *                also keep the game's sound (n64/m64_audio.c): FILE 1 gets
+ *                16-bit little-endian stereo, FILE 2 one line "rate" and
+ *                then, per state, the bytes of FILE 1 written before the
+ *                state's display list and before the next one: its sound
  *   --no-mario   the game does not draw Mario (his model's scale is set to
  *                zero and his shadow made transparent; the simulation is not
  *                touched: the states are the same)
@@ -294,6 +299,11 @@ static void write_pose(void) {
     fwrite(&pose, sizeof(pose), 1, sPoses);
 }
 
+static FILE *sAudioIndex;
+static unsigned long (*sAudioPosition)(void);
+static unsigned (*sAudioRate)(void);
+static int sAudioPending; /* a state's sound ends at the next display list */
+
 static void w16(uint32_t a, uint16_t v) { memcpy(sRdram + ((a & 0x7FFFFE) ^ 2), &v, 2); }
 static uint32_t sLastTimer = 0xFFFFFFFFu;
 
@@ -311,6 +321,10 @@ static void on_display_list(unsigned char *rdram) {
     float px, py, pz, fx, fy, fz, dx, dy, dz, hd;
 
     sRdram = rdram;
+    if (sAudioIndex != NULL && sAudioPending) {
+        fprintf(sAudioIndex, " %lu\n", sAudioPosition());
+        sAudioPending = 0;
+    }
     timer = r32(addr("gGlobalTimer"));
     levelNum = r16(addr("gCurrLevelNum"));
     obj = r32(addr("gMarioObject"));
@@ -357,6 +371,11 @@ static void on_display_list(unsigned char *rdram) {
         s.camPitch = (uint32_t) (int) lrintf(atan2f(dy, hd) * (32768.0f / 3.14159265f)) & 0xFFFF;
         fwrite(&s, sizeof(s), 1, sStates);
         if (sPoses != NULL) write_pose();
+        if (sAudioIndex != NULL) {
+            if (sWritten == 0) fprintf(sAudioIndex, "rate %u\n", sAudioRate());
+            fprintf(sAudioIndex, "%lu", sAudioPosition());
+            sAudioPending = 1;
+        }
         sShotState = sWritten;
         sDepthState = sWritten;
         sShotVi = sVi;
@@ -446,6 +465,7 @@ static void *must_open(const char *path) {
 int main(int argc, char **argv) {
     const char *statesPath = NULL, *addrsPath = NULL, *logPath = NULL;
     const char *videoPath = "build/n64/m64_video.so", *inputPath = "build/n64/m64_input.so";
+    void *audio = NULL;
     void *core, *video, *input, *rsp;
     FILE *f;
     unsigned char *rom;
@@ -468,6 +488,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--shots") == 0 && i + 1 < argc) sShots = argv[++i];
         else if (strcmp(argv[i], "--depth") == 0 && i + 1 < argc) sDepth = argv[++i];
         else if (strcmp(argv[i], "--poses") == 0 && i + 1 < argc) sPoses = fopen(argv[++i], "wb");
+        else if (strcmp(argv[i], "--audio") == 0 && i + 1 < argc) setenv("LADDER_AUDIO_OUT", argv[++i], 1);
+        else if (strcmp(argv[i], "--audio-index") == 0 && i + 1 < argc) sAudioIndex = fopen(argv[++i], "w");
         else if (strcmp(argv[i], "--mario-parts") == 0 && i + 1 < argc) load_mario_parts(argv[++i]);
         else if (strcmp(argv[i], "--no-mario") == 0) sNoMario = 1;
         else if (strcmp(argv[i], "--no-hud") == 0) sNoHud = 1;
@@ -548,9 +570,15 @@ int main(int argc, char **argv) {
         ((void (*)(void (*)(void))) must_sym(video, "ladder_video_drawn_hook"))(on_drawn);
     }
     sInputSet = (void (*)(uint32_t)) must_sym(input, "ladder_input_set");
+    if (sAudioIndex != NULL) {
+        audio = must_open("build/n64/m64_audio.so");
+        ((PluginStartupFn) must_sym(audio, "PluginStartup"))(core, "audio", on_debug);
+        sAudioPosition = (unsigned long (*)(void)) must_sym(audio, "ladder_audio_position");
+        sAudioRate = (unsigned (*)(void)) must_sym(audio, "ladder_audio_rate");
+    }
     {
         CoreAttachPluginFn attach = (CoreAttachPluginFn) must_sym(core, "CoreAttachPlugin");
-        if (attach(M64PLUGIN_GFX, video) != M64ERR_SUCCESS || attach(M64PLUGIN_AUDIO, NULL) != M64ERR_SUCCESS
+        if (attach(M64PLUGIN_GFX, video) != M64ERR_SUCCESS || attach(M64PLUGIN_AUDIO, audio) != M64ERR_SUCCESS
             || attach(M64PLUGIN_INPUT, input) != M64ERR_SUCCESS || attach(M64PLUGIN_RSP, rsp) != M64ERR_SUCCESS) {
             fprintf(stderr, "m64_runner: a plugin did not attach\n");
             return 2;
@@ -561,6 +589,7 @@ int main(int argc, char **argv) {
     sCoreDoCommand(M64CMD_EXECUTE, 0, NULL);
 
     fclose(sStates);
+    if (sAudioIndex != NULL) fclose(sAudioIndex);
     if (sLog != NULL) fclose(sLog);
     fprintf(stderr, "m64_runner: %ld game frames, %ld states written\n", sFrame, sWritten);
     {

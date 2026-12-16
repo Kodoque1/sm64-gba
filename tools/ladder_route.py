@@ -64,7 +64,7 @@ import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ladder_common as L
@@ -72,6 +72,7 @@ import ladder_common as L
 EXT = N64_EXT = None  # the canvas (set in main: it depends on which consoles take part)
 CW = CH = 0
 BAR = 20              # the strip under the picture
+CAPTION_FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 # --steps: who draws what, stage by stage: (sky, far level, near level, Mario), 'N' or 'G'
 STAGES = [
@@ -334,6 +335,25 @@ def sweep_at(i, far, with_gb):
     return far * ((NEAREST / RATIO if with_gb else NEAREST) / far) ** u
 
 
+_font = None
+
+
+def captioned(img, caption):
+    """the picture with one sentence under it"""
+    global _font
+    if _font is None:
+        try:
+            _font = ImageFont.truetype(CAPTION_FONT, 13)
+        except OSError:
+            _font = ImageFont.load_default()
+    bar = 26
+    im = Image.new("RGB", (CW, CH + bar))
+    im.paste(Image.fromarray(img), (0, 0))
+    d = ImageDraw.Draw(im)
+    d.text(((CW - d.textlength(caption, font=_font)) / 2, CH + 5), caption, fill=(235, 235, 235), font=_font)
+    return im
+
+
 def strip(img, text, gauge=None):
     """the picture with a strip under it: a line of text and, for the frontiers, a line from
     the camera (left) to the far plane (right) inked by owner, with a dot where Mario is"""
@@ -458,7 +478,9 @@ def render(j):
         ghosts = _ghosts[k] if _ghosts is not None else None
         if ghosts:
             gb_ghosts(img, f, k, a, _states, ghosts)
-        if a.centre == "mario" or sources is not None or ghosts is not None:
+        if a.caption:
+            im = captioned(img, a.caption)
+        elif a.centre == "mario" or sources is not None or ghosts is not None:
             text = demo_text(t, sources, k, a)
             if ghosts is not None:
                 text += "  |  Game Boy's Mario: " + ("none finished yet" if not ghosts else
@@ -494,6 +516,9 @@ def main():
     ap.add_argument("--stills", help="six pictures of the state given by --still-state, side by side")
     ap.add_argument("--still-state", type=int, default=120)
     ap.add_argument("--video")
+    ap.add_argument("--caption", help="one sentence under the picture instead of the rule's description")
+    ap.add_argument("--audio", help="the game's sound (m64_runner --audio), put under the video with --audio-index")
+    ap.add_argument("--audio-index")
     ap.add_argument("--order", help="the levels' stretches of the state stream in this order in the video, e.g. 1,0")
     ap.add_argument("--frames", help="render only these states (comma separated) into --out, as the video would show them")
     a = ap.parse_args()
@@ -539,8 +564,32 @@ def main():
     if a.video:
         with multiprocessing.Pool() as pool:
             share = np.array(pool.map(render, range(len(_timeline)), chunksize=16))
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", os.path.join(a.out, "%06d.jpg"),
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", a.video], check=True)
+        sound = []
+        if a.audio and a.audio_index:
+            # each state's sound, in the video's order; 5 ms of fade where the order jumps
+            lines = [l.split() for l in open(a.audio_index)]
+            rate = int(lines[0][1])
+            spans = [(int(l[0]) // 4, int(l[1]) // 4) for l in lines[1:] if len(l) == 2]
+            pcm = np.fromfile(a.audio, "<i2").reshape(-1, 2)
+            parts, j = [], 0
+            while j < len(_timeline):
+                e = j
+                while e + 1 < len(_timeline) and _timeline[e + 1] == _timeline[e] + 1 and _timeline[e + 1] < len(spans):
+                    e += 1
+                part = pcm[spans[_timeline[j]][0]:spans[_timeline[e]][1]].astype(np.float32)
+                n = min(len(part) // 2, rate // 200)
+                ramp = np.linspace(0, 1, n, dtype=np.float32)[:, None]
+                part[:n] *= ramp
+                part[len(part) - n:] *= ramp[::-1]
+                parts.append(part)
+                j = e + 1
+            wav = os.path.join(a.out, "sound.raw")
+            np.concatenate(parts).astype("<i2").tofile(wav)
+            sound = ["-f", "s16le", "-ar", str(rate), "-ac", "2", "-i", wav]
+            print("sound: %.2f s for %.2f s of picture" % (sum(len(p) for p in parts) / rate, len(_timeline) / 30.0))
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", os.path.join(a.out, "%06d.jpg")] + sound
+                       + ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"] + (["-c:a", "aac", "-b:a", "192k"] if sound else [])
+                       + [a.video], check=True)
         print("%d frames; mean share of the picture: N64 %.2f, GBA %.2f, Game Boy %.2f" % ((count,) + tuple(share.mean(axis=0))))
 
 

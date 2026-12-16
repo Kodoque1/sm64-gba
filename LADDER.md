@@ -327,8 +327,21 @@ offset to one side (+2, -9, +1).
   closes on Mario altogether (he goes to the GBA when it is smaller than he
   is, then to the Game Boy with everything else), and the video ends all Game
   Boy. Over the video the N64 draws 37% of the pixels, the GBA 27%, the Game
-  Boy 37%. Not in it: sound (the runner uses no audio plugin), objects on the
-  two lower consoles (trees, coins and snowmen exist only inside the bubble).
+  Boy 37%. Under the picture, one sentence (`DEMO_CAPTION`): "Every pixel is
+  drawn by an emulated N64, GBA or Game Boy running the same frame of the
+  game." Not in it: objects on the two lower consoles (trees, coins and
+  snowmen exist only inside the bubble).
+- **Sound** is the game's own, from the N64 only: `n64/m64_audio.c` is an
+  audio plugin that appends every buffer the game hands to its audio
+  interface to a file (32006 Hz stereo; nothing is played, nothing waits),
+  and the runner notes how many bytes were written at each display list, so
+  each state's sound can be found again (`m64_runner --audio --audio-index`).
+  1066.5 samples per state on average, for 1066.9 expected at 30 states a
+  second; the states are byte-identical with the plugin attached. The router
+  lays the states' sound under the video in the video's order (51.82 s of
+  sound for 51.83 s of picture), with 5 ms of fade where the order jumps.
+  The lower consoles are silent: nothing here makes the GBA or the Game Boy
+  play anything.
 - **For the demo, the N64 draws no HUD and no text** (`m64_runner --no-hud`):
   the digits, icons and the attract mode's "PRESS START" are textured
   rectangles in the frame's display list, and the runner blanks those

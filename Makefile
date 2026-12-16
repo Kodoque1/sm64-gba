@@ -541,12 +541,13 @@ build/n64/offsets: n64/offsets.c | build/n64
 build/n64/us.addrs: build/n64/offsets tools/n64_addrs.py $(MAP)
 	$(PYTHON) tools/n64_addrs.py --map $(MAP) --offsets build/n64/offsets > $@
 
-ladder-states: build/n64/m64_runner build/n64/m64_video.so build/n64/m64_input.so build/n64/us.addrs
+ladder-states: build/n64/m64_runner build/n64/m64_video.so build/n64/m64_input.so build/n64/m64_audio.so build/n64/us.addrs
 	@test -n "$(ROM)" || { echo "usage: make ladder-states ROM=path/to/your/sm64.z64"; exit 1; }
 	$(PYTHON) tools/mario_parts.py --decomp $(SM64) --elf $(MAP:.map=.elf) > build/n64/mario_parts.txt
 	./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states.bin \
 	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --log build/n64/states.log \
-	    --poses build/n64/poses.bin --mario-parts build/n64/mario_parts.txt
+	    --poses build/n64/poses.bin --mario-parts build/n64/mario_parts.txt \
+	    --audio build/n64/audio.raw --audio-index build/n64/audio.idx
 
 ladder-gba: ladder-states build/demo/sm64view.gba build/mgba_runner
 	rm -rf build/n64/gba_frames && mkdir -p build/n64/gba_frames
@@ -673,6 +674,7 @@ ladder-route3: build/gb/sm64view.gb build/gb/host_view build/gb/gb_runner
 # whole side as it last drew it. See LADDER.md for why neither shows much on
 # the game's own demos.
 DEMO_ORDER ?= 1,0
+DEMO_CAPTION ?= Every pixel is drawn by an emulated N64, GBA or Game Boy running the same frame of the game.
 ladder-demo:
 	rm -rf build/n64/demo
 	$(PYTHON) tools/ladder_route.py --n64 build/n64/n64_a --n64-nomario build/n64/n64_b \
@@ -680,6 +682,7 @@ ladder-demo:
 	    --gb build/gb/emu_g --gb-nomario build/gb/emu_h --states build/n64/states.bin --centre mario \
 	    $(if $(GB_MEMORY),--gb-memory $(GB_MEMORY),) $(if $(GB_GHOST),--gb-ghost $(GB_GHOST),) \
 	    --gb-timing build/gb/emu_g.txt $(if $(DEMO_ORDER),--order $(DEMO_ORDER),) \
+	    --caption "$(DEMO_CAPTION)" --audio build/n64/audio.raw --audio-index build/n64/audio.idx \
 	    --out build/n64/demo --video build/n64/demo.mp4
 
 # ---------- bench ----------
