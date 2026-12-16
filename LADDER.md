@@ -73,14 +73,46 @@ Two things the check found while it was being built, both fixed:
 The existing checks are unchanged by this work (`make demo-check`: 683 frames
 bit-identical, same tour figures).
 
+### The N64 end (`make ladder-gba ROM=...`)
+
+The real game runs on mupen64plus, headless, from the owner's ROM (US release,
+SHA-1 checked against the decompilation's). Three small pieces in `n64/`:
+
+- `m64_video.c`, a video plugin that draws nothing: each time the game hands a
+  display list to the graphics chip, it calls a hook and reports the list as
+  drawn. That moment is when a frame's state is complete.
+- `m64_input.c`, one controller whose buttons the runner sets from a script.
+- `m64_runner.c` reads, at each display list, the level, Mario, his object's
+  animation and the game's own camera from the emulated memory, and writes
+  one mailbox state per game frame spent in a level the GBA can draw.
+
+Addresses come from the decompilation: `tools/n64_addrs.py` takes the five
+variables from the link map of a decomp build that matches the ROM, and
+`n64/offsets.c` prints the field offsets from the decomp's headers. The camera
+is the game's (position and the point it looks at), turned into the
+renderer's yaw and pitch.
+
+With no input the game plays its own demos. In the first 5000 game frames it
+visits Whomp's Fortress and Cool Cool Mountain: **1555 states, which the GBA
+view ROM draws at 30 a second (2 VBlanks each; the two level loads take 55
+and 94).** Two runs of the emulator give byte-identical state streams.
+For four of those moments I also took the N64's own picture, from a separate
+run of the stock emulator with a stock video plugin at the same frame number:
+same place, same pose, same camera in both. That comparison was done by eye
+on four frames; it is not an automatic check yet.
+
+What the pictures show the GBA does not have: objects, coins, water, the HUD,
+textures. Its field of view is a little wider than the game's.
+
 ## What does not exist yet
 
-- **The bridge from an N64 emulator.** No emulator is chosen. It has to be
-  scriptable and expose memory. The state is read at the decompilation's
-  addresses for the ROM version in use; the camera comes from the game's own
-  camera instead of the demo's follow camera. Until then, states come from the
-  full demo (as in the check) or from the host harness.
-  I cannot run this part in my cloud session: it has no ROM.
+- **An N64 picture in the chain.** The N64 stop of the ladder needs the game's
+  own frames captured in the same run as the states (a drawing video plugin
+  with the state hook), not a second run.
+- **A check of the bridge.** Nothing compares the two consoles automatically.
+  A candidate: Mario's screen position in both pictures.
+- **Other moments of the game.** Only the game's own demos have been run. The
+  runner takes a controller script (`--keys`), not yet used to reach a level.
 - **The other stops**: renderers for the Game Boy (next), DS, NES and SNES.
   Each is a ROM that reads the same state and draws it. Rough expectations,
   not measured: Game Boy four shades, wireframe or a few dithered triangles,
@@ -95,6 +127,7 @@ bit-identical, same tour figures).
 
 ## Commands
 
+    make ladder-gba ROM=your.z64 MAP=sm64/build/us/sm64.us.map   # N64 -> states -> GBA -> build/n64/gba.mp4
     make view            # build/demo/sm64view.gba
     make view-check      # the check above (about two minutes)
     ./build/mgba_runner build/demo/sm64demo.gba --keys demo/keys/view_check.keys --frames 2880 \

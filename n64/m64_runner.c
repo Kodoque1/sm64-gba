@@ -1,0 +1,359 @@
+/*
+ * The top of the ladder: the real game on an N64 emulator (mupen64plus),
+ * headless, and its state read once per game frame.
+ *
+ *   m64_runner ROM --addrs FILE --states OUT [--frames N] [--keys FILE] [--log FILE]
+ *
+ * The ROM is the user's own copy. Nothing is drawn: a video plugin of ours
+ * (n64/m64_video.c) only signals each display list the game submits, which
+ * is the moment a frame's state is complete. At that moment the runner reads
+ * the level, Mario, his object's animation and the camera from the emulated
+ * memory, at the addresses the decompilation gives (FILE, made by
+ * tools/n64_addrs.py), and appends one struct MailState (demo/mailbox.h) to
+ * OUT for every frame spent in a level the consoles below can draw.
+ *
+ *   --frames N   stop after N display lists (game frames, 30 a second)
+ *   --keys FILE  controller script: lines "first last KEYS", game frames
+ *                inclusive; KEYS from A B Z S(start) L R ^ v < > (stick)
+ *   --log FILE   one line per game frame: frame, the emulator's video
+ *                interrupt count, level number, Mario's action and position,
+ *                whether a state was written
+ */
+#include <dlfcn.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "m64p_types.h"
+#include "mailbox.h"
+
+#define PLUGIN_DIR "/usr/lib/x86_64-linux-gnu/mupen64plus"
+
+typedef m64p_error (*CoreStartupFn)(int, const char *, const char *, void *, void (*)(void *, int, const char *),
+                                    void *, void (*)(void *, m64p_core_param, int));
+typedef m64p_error (*CoreShutdownFn)(void);
+typedef m64p_error (*CoreAttachPluginFn)(m64p_plugin_type, m64p_dynlib_handle);
+typedef m64p_error (*CoreDetachPluginFn)(m64p_plugin_type);
+typedef m64p_error (*CoreDoCommandFn)(m64p_command, int, void *);
+typedef m64p_error (*ConfigOpenSectionFn)(const char *, m64p_handle *);
+typedef m64p_error (*ConfigSetParameterFn)(m64p_handle, const char *, m64p_type, const void *);
+typedef m64p_error (*PluginStartupFn)(m64p_dynlib_handle, void *, void (*)(void *, int, const char *));
+
+static CoreDoCommandFn sCoreDoCommand;
+static void (*sInputSet)(uint32_t);
+static int sVerbose;
+
+static void on_debug(void *context, int level, const char *message) {
+    if (sVerbose || level <= M64MSG_ERROR) fprintf(stderr, "[%s] %s\n", (const char *) context, message);
+}
+
+/* ---------- addresses and offsets (tools/n64_addrs.py) ---------- */
+
+static struct { char name[40]; uint32_t value; } sAddrs[64];
+static int sNumAddrs;
+
+static void load_addrs(const char *path) {
+    FILE *f = fopen(path, "r");
+    char name[40];
+    unsigned long value;
+    if (f == NULL) {
+        fprintf(stderr, "m64_runner: cannot read %s\n", path);
+        exit(2);
+    }
+    while (sNumAddrs < 64 && fscanf(f, "%39s %li", name, (long *) &value) == 2) {
+        strcpy(sAddrs[sNumAddrs].name, name);
+        sAddrs[sNumAddrs].value = (uint32_t) value;
+        sNumAddrs++;
+    }
+    fclose(f);
+}
+
+static uint32_t addr(const char *name) {
+    int i;
+    for (i = 0; i < sNumAddrs; i++) {
+        if (strcmp(sAddrs[i].name, name) == 0) return sAddrs[i].value;
+    }
+    fprintf(stderr, "m64_runner: no \"%s\" in the address file\n", name);
+    exit(2);
+}
+
+/* ---------- emulated memory: big-endian values, stored by mupen64plus as host-order 32-bit words ---------- */
+
+static unsigned char *sRdram;
+
+static uint32_t r32(uint32_t a) {
+    uint32_t v;
+    memcpy(&v, sRdram + (a & 0x7FFFFC), 4);
+    return v;
+}
+static int16_t r16(uint32_t a) {
+    uint16_t v;
+    memcpy(&v, sRdram + ((a & 0x7FFFFE) ^ 2), 2);
+    return (int16_t) v;
+}
+static float rf(uint32_t a) {
+    uint32_t v = r32(a);
+    float f;
+    memcpy(&f, &v, 4);
+    return f;
+}
+
+/* ---------- controller script ---------- */
+
+static struct { long first, last; uint32_t keys; } sKeyRanges[512];
+static int sNumKeyRanges;
+
+static void load_keys(const char *path) {
+    FILE *f = fopen(path, "r");
+    char line[256];
+    if (f == NULL) {
+        fprintf(stderr, "m64_runner: cannot read %s\n", path);
+        exit(2);
+    }
+    while (fgets(line, sizeof(line), f) != NULL && sNumKeyRanges < 512) {
+        long a, b;
+        char names[64];
+        const char *p;
+        uint32_t keys = 0;
+        int sx = 0, sy = 0;
+        if (line[0] == '#' || sscanf(line, "%ld %ld %63s", &a, &b, names) != 3) continue;
+        for (p = names; *p; p++) {
+            switch (*p) {
+                case 'A': keys |= 0x0080; break;
+                case 'B': keys |= 0x0040; break;
+                case 'Z': keys |= 0x0020; break;
+                case 'S': keys |= 0x0010; break;
+                case 'R': keys |= 0x1000; break;
+                case 'L': keys |= 0x2000; break;
+                case '^': sy = 80; break;
+                case 'v': sy = -80; break;
+                case '<': sx = -80; break;
+                case '>': sx = 80; break;
+            }
+        }
+        keys |= ((uint32_t) (uint8_t) (int8_t) sx << 16) | ((uint32_t) (uint8_t) (int8_t) sy << 24);
+        sKeyRanges[sNumKeyRanges].first = a;
+        sKeyRanges[sNumKeyRanges].last = b;
+        sKeyRanges[sNumKeyRanges].keys = keys;
+        sNumKeyRanges++;
+    }
+    fclose(f);
+}
+
+/* ---------- one game frame ---------- */
+
+static FILE *sStates, *sLog;
+static long sFrame, sMaxFrames = 3000, sWritten;
+static unsigned sVi; /* video interrupts so far (60 a second): the emulator's own frame count */
+
+static void on_vi(unsigned int index) { sVi = index; }
+static uint32_t sLastTimer = 0xFFFFFFFFu;
+
+static uint32_t float_bits(float f) {
+    uint32_t v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+
+static void on_display_list(unsigned char *rdram) {
+    struct MailState s;
+    uint32_t mario = addr("gMarioStates"), lakitu = addr("gLakituState");
+    uint32_t obj, timer, action;
+    int levelNum, level = -1, k, wrote = 0;
+    float px, py, pz, fx, fy, fz, dx, dy, dz, hd;
+
+    sRdram = rdram;
+    timer = r32(addr("gGlobalTimer"));
+    levelNum = r16(addr("gCurrLevelNum"));
+    obj = r32(addr("gMarioObject"));
+    action = r32(mario + addr("mario_action"));
+
+    if (levelNum == (int) addr("LEVEL_BOB")) level = 0;
+    else if (levelNum == (int) addr("LEVEL_WF")) level = 1;
+    else if (levelNum == (int) addr("LEVEL_CCM")) level = 2;
+    else if (levelNum == (int) addr("LEVEL_BITDW")) level = 3;
+
+    /* a state is written once per game frame, when Mario exists in a level the consoles below can draw */
+    if (level >= 0 && (obj >> 24) == 0x80 && action != 0 && timer != sLastTimer) {
+        memset(&s, 0, sizeof(s));
+        s.level = level;
+        s.quality = -1;
+        s.globalTimer = timer;
+        s.action = action;
+        s.forwardVel = r32(mario + addr("mario_forwardVel"));
+        s.floorHeight = r32(mario + addr("mario_floorHeight"));
+        s.faceYaw = r16(mario + addr("mario_faceAngle") + 2);
+        for (k = 0; k < 3; k++) {
+            s.pos[k] = r32(mario + addr("mario_pos") + 4 * k);
+            s.gfxPos[k] = r32(obj + addr("obj_gfx_pos") + 4 * k);
+            s.gfxAngle[k] = r16(obj + addr("obj_gfx_angle") + 2 * k);
+        }
+        s.animID = (r32(obj + addr("obj_curAnim")) >> 24) == 0x80 ? r16(obj + addr("obj_animID")) : -1;
+        s.animFrame = r16(obj + addr("obj_animFrame"));
+        s.animYTrans = r16(obj + addr("obj_animYTrans"));
+        /* the game's own camera: position and the point it looks at */
+        px = rf(lakitu + addr("lakitu_pos"));
+        py = rf(lakitu + addr("lakitu_pos") + 4);
+        pz = rf(lakitu + addr("lakitu_pos") + 8);
+        fx = rf(lakitu + addr("lakitu_focus"));
+        fy = rf(lakitu + addr("lakitu_focus") + 4);
+        fz = rf(lakitu + addr("lakitu_focus") + 8);
+        dx = px - fx;
+        dy = py - fy;
+        dz = pz - fz;
+        hd = sqrtf(dx * dx + dz * dz);
+        s.cam[0] = (int) px;
+        s.cam[1] = (int) py;
+        s.cam[2] = (int) pz;
+        s.camYaw = (uint32_t) (int) lrintf(atan2f(dx, dz) * (32768.0f / 3.14159265f)) & 0xFFFF;
+        s.camPitch = (uint32_t) (int) lrintf(atan2f(dy, hd) * (32768.0f / 3.14159265f)) & 0xFFFF;
+        fwrite(&s, sizeof(s), 1, sStates);
+        sWritten++;
+        wrote = 1;
+    }
+    sLastTimer = timer;
+    if (sLog != NULL) {
+        fprintf(sLog, "%ld vi %u level %d action %08x pos %.1f %.1f %.1f timer %u %s\n", sFrame, sVi, levelNum, action,
+                rf(mario + addr("mario_pos")), rf(mario + addr("mario_pos") + 4), rf(mario + addr("mario_pos") + 8),
+                timer, wrote ? "state" : "-");
+    }
+    (void) float_bits;
+
+    sFrame++;
+    if (sInputSet != NULL) {
+        uint32_t keys = 0;
+        for (k = 0; k < sNumKeyRanges; k++) {
+            if (sFrame >= sKeyRanges[k].first && sFrame <= sKeyRanges[k].last) keys |= sKeyRanges[k].keys;
+        }
+        sInputSet(keys);
+    }
+    if (sFrame >= sMaxFrames) sCoreDoCommand(M64CMD_STOP, 0, NULL);
+}
+
+static void *must_sym(void *lib, const char *name) {
+    void *p = dlsym(lib, name);
+    if (p == NULL) {
+        fprintf(stderr, "m64_runner: %s not found\n", name);
+        exit(2);
+    }
+    return p;
+}
+
+static void *must_open(const char *path) {
+    void *lib = dlopen(path, RTLD_NOW);
+    if (lib == NULL) {
+        fprintf(stderr, "m64_runner: %s\n", dlerror());
+        exit(2);
+    }
+    return lib;
+}
+
+int main(int argc, char **argv) {
+    const char *statesPath = NULL, *addrsPath = NULL, *logPath = NULL;
+    const char *videoPath = "build/n64/m64_video.so", *inputPath = "build/n64/m64_input.so";
+    void *core, *video, *input, *rsp;
+    FILE *f;
+    unsigned char *rom;
+    long romSize;
+    m64p_handle section;
+    int i, zero = 0, emuMode = 2;
+
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s rom.z64 --addrs FILE --states OUT [--frames N] [--keys FILE] [--log FILE]\n", argv[0]);
+        return 2;
+    }
+    for (i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--states") == 0 && i + 1 < argc) statesPath = argv[++i];
+        else if (strcmp(argv[i], "--addrs") == 0 && i + 1 < argc) addrsPath = argv[++i];
+        else if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) sMaxFrames = atol(argv[++i]);
+        else if (strcmp(argv[i], "--keys") == 0 && i + 1 < argc) load_keys(argv[++i]);
+        else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) logPath = argv[++i];
+        else if (strcmp(argv[i], "--plugins") == 0 && i + 2 < argc) { videoPath = argv[++i]; inputPath = argv[++i]; }
+        else if (strcmp(argv[i], "--interpreter") == 0) emuMode = 0;
+        else if (strcmp(argv[i], "--verbose") == 0) sVerbose = 1;
+        else {
+            fprintf(stderr, "m64_runner: unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (statesPath == NULL || addrsPath == NULL) {
+        fprintf(stderr, "m64_runner: --addrs and --states are required\n");
+        return 2;
+    }
+    load_addrs(addrsPath);
+    sStates = fopen(statesPath, "wb");
+    if (logPath != NULL) sLog = fopen(logPath, "w");
+    if (sStates == NULL || (logPath != NULL && sLog == NULL)) {
+        fprintf(stderr, "m64_runner: cannot write the output files\n");
+        return 2;
+    }
+
+    f = fopen(argv[1], "rb");
+    if (f == NULL) {
+        fprintf(stderr, "m64_runner: cannot read %s\n", argv[1]);
+        return 2;
+    }
+    fseek(f, 0, SEEK_END);
+    romSize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    rom = malloc((size_t) romSize);
+    if (fread(rom, 1, (size_t) romSize, f) != (size_t) romSize) return 2;
+    fclose(f);
+
+    core = must_open("libmupen64plus.so.2");
+    sCoreDoCommand = (CoreDoCommandFn) must_sym(core, "CoreDoCommand");
+    if (((CoreStartupFn) must_sym(core, "CoreStartup"))(0x020001, NULL, NULL, "core", on_debug, NULL, NULL) != M64ERR_SUCCESS) {
+        fprintf(stderr, "m64_runner: the emulator core did not start\n");
+        return 2;
+    }
+    if (((ConfigOpenSectionFn) must_sym(core, "ConfigOpenSection"))("Core", &section) == M64ERR_SUCCESS) {
+        ConfigSetParameterFn set = (ConfigSetParameterFn) must_sym(core, "ConfigSetParameter");
+        set(section, "R4300Emulator", M64TYPE_INT, &emuMode);
+        set(section, "OnScreenDisplay", M64TYPE_BOOL, &zero);
+        set(section, "AutoStateSlotIncrement", M64TYPE_BOOL, &zero);
+        /* nothing is kept between runs: saves go to a scratch folder */
+        set(section, "SaveSRAMPath", M64TYPE_STRING, "build/n64/save/");
+        set(section, "SaveStatePath", M64TYPE_STRING, "build/n64/save/");
+        set(section, "ScreenshotPath", M64TYPE_STRING, "build/n64/save/");
+    }
+    if (sCoreDoCommand(M64CMD_ROM_OPEN, (int) romSize, rom) != M64ERR_SUCCESS) {
+        fprintf(stderr, "m64_runner: the emulator refused the ROM\n");
+        return 2;
+    }
+
+    video = must_open(videoPath);
+    input = must_open(inputPath);
+    rsp = must_open(PLUGIN_DIR "/mupen64plus-rsp-hle.so");
+    ((PluginStartupFn) must_sym(video, "PluginStartup"))(core, "video", on_debug);
+    ((PluginStartupFn) must_sym(input, "PluginStartup"))(core, "input", on_debug);
+    ((PluginStartupFn) must_sym(rsp, "PluginStartup"))(core, "rsp", on_debug);
+    ((void (*)(void (*)(unsigned char *))) must_sym(video, "ladder_video_hook"))(on_display_list);
+    sInputSet = (void (*)(uint32_t)) must_sym(input, "ladder_input_set");
+    {
+        CoreAttachPluginFn attach = (CoreAttachPluginFn) must_sym(core, "CoreAttachPlugin");
+        if (attach(M64PLUGIN_GFX, video) != M64ERR_SUCCESS || attach(M64PLUGIN_AUDIO, NULL) != M64ERR_SUCCESS
+            || attach(M64PLUGIN_INPUT, input) != M64ERR_SUCCESS || attach(M64PLUGIN_RSP, rsp) != M64ERR_SUCCESS) {
+            fprintf(stderr, "m64_runner: a plugin did not attach\n");
+            return 2;
+        }
+    }
+    sCoreDoCommand(M64CMD_SET_FRAME_CALLBACK, 0, (void *) on_vi);
+    sCoreDoCommand(M64CMD_CORE_STATE_SET, M64CORE_SPEED_LIMITER, &zero);
+    sCoreDoCommand(M64CMD_EXECUTE, 0, NULL);
+
+    fclose(sStates);
+    if (sLog != NULL) fclose(sLog);
+    fprintf(stderr, "m64_runner: %ld game frames, %ld states written\n", sFrame, sWritten);
+    {
+        CoreDetachPluginFn detach = (CoreDetachPluginFn) must_sym(core, "CoreDetachPlugin");
+        detach(M64PLUGIN_RSP);
+        detach(M64PLUGIN_INPUT);
+        detach(M64PLUGIN_AUDIO);
+        detach(M64PLUGIN_GFX);
+    }
+    sCoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
+    ((CoreShutdownFn) must_sym(core, "CoreShutdown"))();
+    return sFrame > 0 ? 0 : 3;
+}

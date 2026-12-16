@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: view view-check all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check ladder-states ladder-gba all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -511,6 +511,47 @@ view: build/demo/sm64view.gba
 view-check: build/demo/sm64demo.gba build/demo/sm64view.gba build/mgba_runner
 	$(PYTHON) tools/view_check.py --runner build/mgba_runner --demo build/demo/sm64demo.gba \
 	    --view build/demo/sm64view.gba --keys demo/keys/view_check.keys --frames 2880 --out build/demo/view
+
+# ---------- the N64 end (the ladder) ----------
+# The real game on mupen64plus, headless, from the user's own ROM; its state
+# is read once per game frame at the addresses of the decompilation's link
+# map and written as a stream of mailbox states, which the view ROM then
+# draws. Needs libmupen64plus-dev and mupen64plus-rsp-hle, and the map of a
+# decomp build that matches the ROM:
+#   cp your.z64 sm64/baserom.us.z64 && make -C sm64 VERSION=us   (binutils-mips-linux-gnu, bsdextrautils)
+#   make ladder-gba ROM=your.z64 [MAP=sm64/build/us/sm64.us.map] [N64_FRAMES=5000] [N64_KEYS=file]
+# With no keys the game plays its own demos: Whomp's Fortress and Cool Cool
+# Mountain are among the first, and both are levels the GBA can draw.
+MAP ?= $(SM64)/build/us/sm64.us.map
+N64_FRAMES ?= 5000
+M64_INC := -I/usr/include/mupen64plus
+
+build/n64:
+	mkdir -p $@ $@/save
+
+build/n64/%.so: n64/%.c | build/n64
+	$(HOST_CC) -O2 -Wall -shared -fPIC $(M64_INC) $< -o $@
+
+build/n64/m64_runner: n64/m64_runner.c demo/mailbox.h | build/n64
+	$(HOST_CC) -O2 -Wall $(M64_INC) -Idemo $< -ldl -lm -o $@
+
+build/n64/offsets: n64/offsets.c | build/n64
+	$(HOST_CC) -m32 -O0 -w -nostdinc -fno-builtin $(DEFINES) $(INCLUDES) $< -o $@
+
+build/n64/us.addrs: build/n64/offsets tools/n64_addrs.py $(MAP)
+	$(PYTHON) tools/n64_addrs.py --map $(MAP) --offsets build/n64/offsets > $@
+
+ladder-states: build/n64/m64_runner build/n64/m64_video.so build/n64/m64_input.so build/n64/us.addrs
+	@test -n "$(ROM)" || { echo "usage: make ladder-states ROM=path/to/your/sm64.z64"; exit 1; }
+	./build/n64/m64_runner "$(ROM)" --addrs build/n64/us.addrs --states build/n64/states.bin \
+	    --frames $(N64_FRAMES) $(if $(N64_KEYS),--keys $(N64_KEYS),) --log build/n64/states.log
+
+ladder-gba: ladder-states build/demo/sm64view.gba build/mgba_runner
+	rm -rf build/n64/gba_frames && mkdir -p build/n64/gba_frames
+	./build/mgba_runner build/demo/sm64view.gba --frames 400000 --mail-play build/n64/states.bin \
+	    --mail-capture build/n64/gba_frames > build/n64/gba_timing.txt
+	ffmpeg -loglevel error -y -framerate 30 -i build/n64/gba_frames/%06d.ppm \
+	    -vf "scale=720:480:flags=neighbor" -c:v libx264 -pix_fmt yuv420p -crf 18 build/n64/gba.mp4
 
 # ---------- bench ----------
 # The demo with a built-in tour (demo/keys/bench.keys, by game frame) that
