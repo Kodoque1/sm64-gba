@@ -72,6 +72,8 @@ fetch:
 	git init -q $(SM64)
 	git -C $(SM64) fetch -q --depth 1 https://github.com/n64decomp/sm64.git $(SM64_REV)
 	git -C $(SM64) checkout -q FETCH_HEAD
+	# the decomp's own Makefiles need two changes for GCC 15 and GNU make 4.4 (see the patch)
+	git -C $(SM64) apply $(CURDIR)/tools/decomp-modern-toolchain.patch
 
 # Outside tools, fetched at pinned revisions on first use into ext/ (not part
 # of this repository): devkitPro's gbafix (LGPL) writes the Nintendo logo a
@@ -502,8 +504,8 @@ build/demo/demo_main_view.o: demo/demo_main.c demo/render.h demo/hud.h demo/mann
 
 VIEW_OBJS := $(filter-out build/demo/demo_main.o,$(DEMO_OBJS)) build/demo/demo_main_view.o
 
-build/demo/sm64view.elf: build/gba/crt0.o $(DEMO_CORE) $(VIEW_OBJS) gba/gba_opt.ld
-	$(ARM_CC) $(subst gba/gba.ld,gba/gba_opt.ld,$(GBA_LDFLAGS)) build/gba/crt0.o $(DEMO_CORE) \
+build/demo/sm64view.elf: build/gba/crt0.o $(DEMO_CORE) $(VIEW_OBJS) gba/gba_view.ld
+	$(ARM_CC) $(subst gba/gba.ld,gba/gba_view.ld,$(GBA_LDFLAGS)) build/gba/crt0.o $(DEMO_CORE) \
 	    $(VIEW_OBJS) -lm -lc -lgcc $(DEMO_LDWRAP) -Wl,-Map,$@.map -o $@
 
 view: build/demo/sm64view.gba
