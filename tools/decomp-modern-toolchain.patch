@@ -1,0 +1,35 @@
+diff --git a/Makefile b/Makefile
+index b267233..cc8960e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -577,14 +577,13 @@ $(BUILD_DIR)/%.ci4: %.ci4.png
+ 
+ # Link segment file to resolve external labels
+ # TODO: ideally this would be `-Trodata-segment=0x07000000` but that doesn't set the address
+-$(BUILD_DIR)/%.elf: $(BUILD_DIR)/%.o
+-	$(call print,Linking ELF file:,$<,$@)
+-	$(V)$(LD) -e 0 -Ttext=$(SEGMENT_ADDRESS) -Map $@.map -o $@ $<
+-# Override for leveldata.elf, which otherwise matches the above pattern
+ .SECONDEXPANSION:
+ $(BUILD_DIR)/levels/%/leveldata.elf: $(BUILD_DIR)/levels/%/leveldata.o $(BUILD_DIR)/bin/$$(TEXTURE_BIN).elf
+ 	$(call print,Linking ELF file:,$<,$@)
+ 	$(V)$(LD) -e 0 -Ttext=$(SEGMENT_ADDRESS) -Map $@.map --just-symbols=$(BUILD_DIR)/bin/$(TEXTURE_BIN).elf -o $@ $<
++$(BUILD_DIR)/%.elf: $(BUILD_DIR)/%.o
++	$(call print,Linking ELF file:,$<,$@)
++	$(V)$(LD) -e 0 -Ttext=$(SEGMENT_ADDRESS) -Map $@.map -o $@ $<
+ 
+ $(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf
+ 	$(call print,Extracting compressible data from:,$<,$@)
+diff --git a/tools/Makefile b/tools/Makefile
+index f3f9496..c23c013 100644
+--- a/tools/Makefile
++++ b/tools/Makefile
+@@ -41,7 +41,7 @@ skyconv_SOURCES := skyconv.c sm64tools/n64graphics.c sm64tools/utils.c
+ 
+ armips: CC := $(CXX)
+ armips_SOURCES := armips.cpp
+-armips_CFLAGS  := -std=c++11 -fno-exceptions -fno-rtti -pipe
++armips_CFLAGS  := -std=gnu++11 -include cstdint -fno-exceptions -fno-rtti -pipe
+ armips_LDFLAGS := -pthread
+ ifeq ($(HOST_ENV),MinGW)
+   armips_LDFLAGS += -municode

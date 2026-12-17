@@ -44,6 +44,8 @@
  *                       picture shown, "state time-of-day"; ends when no state has
  *                       arrived for 20 seconds (--mail-idle S: for S seconds; the game
  *                       takes longer than that between two of its demos).
+ *   --mail-quality N    with --mail-play: pin the quality step (0 best .. 5) in every state; -1: the ROM's governor chooses
+ *   --mail-keep N       with --mail-index: keep only the newest N pictures on disk (a long run does not fill the disk)
  *   --mail-flags N      with --mail-play: set these MAIL_FLAG_* bits in every
  *                       state (1: draw the scene without Mario)
  *   --mail-index DIR    with --mail-play: what the view ROM drew for each
@@ -302,6 +304,8 @@ static void mail_write_state(struct mCore *core, const struct MailState *s) {
     }
 }
 
+static long sIndexKeep;   /* --mail-keep N: only the newest N pictures stay on disk (0: all) */
+
 /* The page on screen, as the view ROM drew it: palette indices at the size it rendered. */
 static void write_index(struct mCore *core, const char *dir, long count) {
     char path[512];
@@ -325,6 +329,10 @@ static void write_index(struct mCore *core, const char *dir, long count) {
     }
     fclose(f);
     rename(part, path);
+    if (sIndexKeep > 0 && count >= sIndexKeep) {
+        snprintf(path, sizeof(path), "%s/%06ld.idx", dir, count - sIndexKeep);
+        remove(path);
+    }
 }
 
 static double wall(void) {
@@ -356,6 +364,7 @@ int main(int argc, char **argv) {
     struct MailState mailState;
     int mailPending = 0, mailEnd = 0;
     unsigned mailFlags = 0;
+    int mailQuality = -2;       /* --mail-quality N: pin the view ROM's quality step (-2: leave the state as it is) */
     int i;
 
     if (argc < 2) {
@@ -394,6 +403,10 @@ int main(int argc, char **argv) {
             mailClock = atol(argv[++i]);
         } else if (strcmp(argv[i], "--mail-flags") == 0 && i + 1 < argc) {
             mailFlags = (unsigned) atol(argv[++i]);
+        } else if (strcmp(argv[i], "--mail-quality") == 0 && i + 1 < argc) {
+            mailQuality = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--mail-keep") == 0 && i + 1 < argc) {
+            sIndexKeep = atol(argv[++i]);
         } else if (strcmp(argv[i], "--mail-index") == 0 && i + 1 < argc) {
             mailIndex = argv[++i];
         } else if (strcmp(argv[i], "--mail-hash") == 0 && i + 1 < argc) {
@@ -471,6 +484,7 @@ int main(int argc, char **argv) {
                 fseek(mailFile, (have - 1) * (long) sizeof(mailState), SEEK_SET);
                 if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
                     mailState.flags |= mailFlags;
+                    if (mailQuality >= -1) mailState.quality = mailQuality;
                     mail_write_state(core, &mailState);
                     core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, (uint32_t) have);   /* seq = state number + 1 */
                     liveRead = have;
@@ -505,6 +519,7 @@ int main(int argc, char **argv) {
             if (clockFrame++ % mailClock == 0) {
                 if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
                     mailState.flags |= mailFlags;
+                    if (mailQuality >= -1) mailState.quality = mailQuality;
                     mail_write_state(core, &mailState);
                     core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, ++mailSeq);
                 } else {
@@ -536,6 +551,7 @@ int main(int argc, char **argv) {
             }
             if (fread(&mailState, sizeof(mailState), 1, mailFile) == 1) {
                 mailState.flags |= mailFlags;
+                    if (mailQuality >= -1) mailState.quality = mailQuality;
                 mail_write_state(core, &mailState);
                 core->rawWrite32(core, MAILBOX_ADDR + offsetof(struct Mailbox, seq), -1, ++mailSeq);
                 mailPending = 1;
