@@ -62,7 +62,7 @@ ARM_OBJS  := $(addprefix build/arm/,$(notdir $(DECOMP_SRCS:.c=.o) $(OUR_SRCS:.c=
 
 vpath %.c $(SM64)/src/game $(SM64)/src/engine src build
 
-.PHONY: all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
+.PHONY: view view-check all fetch test profile controls gba gba-test opt-test gba-opt-test gba-prof props props-arm equiv equiv-arm gba-pcprof demo demo-check demo-video bench bench-check bench-report dirty-check skeleton-check render-check import unimport import-check clean inputs
 .SECONDARY:
 
 all: build/host/harness build/arm/harness
@@ -207,7 +207,7 @@ build/gba/%.gba: build/gba/%.elf tools/fix_gba_header.py
 	arm-none-eabi-objcopy -O binary $< $@
 	$(PYTHON) tools/fix_gba_header.py $@
 
-build/mgba_runner: gba/mgba_runner.c demo/bench.h | build
+build/mgba_runner: gba/mgba_runner.c demo/bench.h demo/mailbox.h | build
 	$(HOST_CC) -O2 -Idemo $< -lmgba -o $@
 
 # NanoBoyAdvance, headless (gba/nba/nba_runner.cc), with a stand-in BIOS.
@@ -417,7 +417,7 @@ build/demo/render_tables.c: tools/gen_render_tables.py | build/demo
 build/demo/render_tables.o: build/demo/render_tables.c
 	$(ARM_CC) $(ARM_ARCH) -O2 -c $< -o $@
 
-build/demo/demo_main.o: demo/demo_main.c demo/render.h demo/hud.h demo/mannequin.h demo/gba.h demo/import.h $(DEMO_MODE_FILE) $(ANIM_SRC) | build/demo
+build/demo/demo_main.o: demo/demo_main.c demo/render.h demo/hud.h demo/mannequin.h demo/gba.h demo/import.h demo/mailbox.h $(DEMO_MODE_FILE) $(ANIM_SRC) | build/demo
 	$(ARM_CC) $(ARM_ARCH) $(CORE_CFLAGS) $(DEMO_DEFS) -Idemo -c $< -o $@
 
 build/demo/render_build.o: demo/render_build.c demo/render.h demo/gba.h demo/import.h $(DEMO_MODE_FILE) | build/demo
@@ -471,6 +471,7 @@ build/demo/sm64demo.elf: build/gba/crt0.o $(DEMO_CORE) $(DEMO_OBJS) gba/gba_opt.
 # ext/ above) writes it, then the header is checked as the BIOS would.
 TITLE_sm64demo  := SM64DEMAKE
 TITLE_sm64bench := SM64BENCH
+TITLE_sm64view  := SM64VIEW
 
 build/demo/%.gba: build/demo/%.elf tools/fix_gba_header.py build/tools/gbafix
 	arm-none-eabi-objcopy -O binary $< $@
@@ -489,6 +490,27 @@ demo-check: build/demo/sm64demo.gba build/mgba_runner build/host/harness
 	    --harness build/host/harness --keys demo/keys/physics_check.keys --frames 1500
 	./build/mgba_runner build/demo/sm64demo.gba --frames 2880 --keys demo/keys/tour.keys > build/demo/tour.log 2>/dev/null
 	$(PYTHON) tools/demo_stats.py build/demo/tour.log
+
+# ---------- view (the ladder) ----------
+# The same renderer with nothing moving Mario: each frame's state (level,
+# Mario, his animation frame, camera) arrives through a mailbox in work RAM
+# (demo/mailbox.h) from whatever runs the game, and the GBA only draws it.
+# view-check records the states the full demo shows on a tour, plays them
+# into the view ROM and requires the same picture for every one of them.
+build/demo/demo_main_view.o: demo/demo_main.c demo/render.h demo/hud.h demo/mannequin.h demo/gba.h demo/import.h demo/mailbox.h $(DEMO_MODE_FILE) $(ANIM_SRC) | build/demo
+	$(ARM_CC) $(ARM_ARCH) $(CORE_CFLAGS) $(DEMO_DEFS) -DDEMO_VIEW -Idemo -c $< -o $@
+
+VIEW_OBJS := $(filter-out build/demo/demo_main.o,$(DEMO_OBJS)) build/demo/demo_main_view.o
+
+build/demo/sm64view.elf: build/gba/crt0.o $(DEMO_CORE) $(VIEW_OBJS) gba/gba_opt.ld
+	$(ARM_CC) $(subst gba/gba.ld,gba/gba_opt.ld,$(GBA_LDFLAGS)) build/gba/crt0.o $(DEMO_CORE) \
+	    $(VIEW_OBJS) -lm -lc -lgcc $(DEMO_LDWRAP) -Wl,-Map,$@.map -o $@
+
+view: build/demo/sm64view.gba
+
+view-check: build/demo/sm64demo.gba build/demo/sm64view.gba build/mgba_runner
+	$(PYTHON) tools/view_check.py --runner build/mgba_runner --demo build/demo/sm64demo.gba \
+	    --view build/demo/sm64view.gba --keys demo/keys/view_check.keys --frames 2880 --out build/demo/view
 
 # ---------- bench ----------
 # The demo with a built-in tour (demo/keys/bench.keys, by game frame) that

@@ -28,6 +28,7 @@
 #ifdef DEMO_IMPORTED
 #include "import.h"
 #endif
+#include "mailbox.h"
 #ifdef DEMO_BENCH
 #include "bench.h"
 #endif
@@ -449,6 +450,112 @@ static void player_from_mario(struct RPlayer *p) {
     p->drawBody = 0; /* the animated mannequin sprites draw the body */
 }
 
+/* ---------- the mailbox (demo/mailbox.h) ----------
+ * mail_capture: the state this frame was drawn from, as the full demo has
+ * it. mail_apply: the reverse, in the view ROM, where nothing else moves
+ * Mario. Both go through the same fields, so a state recorded from the full
+ * demo and played into the view ROM must give the same picture. */
+static u32 float_bits(f32 f) {
+    union { f32 f; u32 u; } b;
+    b.f = f;
+    return b.u;
+}
+
+#ifndef DEMO_VIEW
+/* The animation the figure is posed from is the one last loaded, which the
+ * object's animID does not always name (a respawn resets animID to -1 and
+ * the old animation is drawn for one more frame). */
+static s32 loaded_anim(void) {
+    struct DmaHandlerList *list = gMarioState->animList;
+    struct DmaTable *table = list->dmaTable;
+    u32 i;
+    if (gMarioObject->header.gfx.animInfo.curAnim == NULL) return -1;
+    for (i = 0; i < table->count; i++) {
+        if ((u8 *) table + table->anim[i].offset == list->currentAddr) return (s32) i;
+    }
+    return -1;
+}
+
+static void mail_capture(struct MailState *s, const struct RCamera *cam, s32 quality) {
+    struct MarioState *m = gMarioState;
+    struct Object *o = gMarioObject;
+    s32 k;
+    s->level = sLevel;
+    s->quality = quality;
+    s->globalTimer = gGlobalTimer;
+    s->action = m->action;
+    s->forwardVel = float_bits(m->forwardVel);
+    s->floorHeight = float_bits(m->floorHeight);
+    s->faceYaw = m->faceAngle[1];
+    for (k = 0; k < 3; k++) {
+        s->pos[k] = float_bits(m->pos[k]);
+        s->gfxPos[k] = float_bits(o->header.gfx.pos[k]);
+        s->gfxAngle[k] = o->header.gfx.angle[k];
+    }
+    s->animID = loaded_anim();
+    s->animFrame = o->header.gfx.animInfo.animFrame;
+    s->animYTrans = o->header.gfx.animInfo.animYTrans;
+    s->cam[0] = cam->x;
+    s->cam[1] = cam->y;
+    s->cam[2] = cam->z;
+    s->camYaw = cam->yaw;
+    s->camPitch = cam->pitch;
+    s->flags = 0;
+}
+
+static void mail_send(const struct MailState *s) {
+    volatile u32 *dst = (volatile u32 *) &MAILBOX->s;
+    const u32 *src = (const u32 *) s;
+    u32 k;
+    for (k = 0; k < sizeof(*s) / 4; k++) dst[k] = src[k];
+    MAILBOX->seq++;
+}
+#else
+static f32 bits_float(u32 u) {
+    union { f32 f; u32 u; } b;
+    b.u = u;
+    return b.f;
+}
+
+static void mail_receive(struct MailState *s) {
+    const volatile u32 *src = (const volatile u32 *) &MAILBOX->s;
+    u32 *dst = (u32 *) s;
+    u32 k;
+    for (k = 0; k < sizeof(*s) / 4; k++) dst[k] = src[k];
+}
+
+static void mail_apply(const struct MailState *s, struct RCamera *cam) {
+    struct MarioState *m = gMarioState;
+    struct Object *o = gMarioObject;
+    s32 k;
+    gGlobalTimer = s->globalTimer;
+    m->action = s->action;
+    m->forwardVel = bits_float(s->forwardVel);
+    m->floorHeight = bits_float(s->floorHeight);
+    m->faceAngle[1] = (s16) s->faceYaw;
+    for (k = 0; k < 3; k++) {
+        m->pos[k] = bits_float(s->pos[k]);
+        o->header.gfx.pos[k] = bits_float(s->gfxPos[k]);
+        o->header.gfx.angle[k] = (s16) s->gfxAngle[k];
+    }
+    if (s->animID < 0) {
+        o->header.gfx.animInfo.curAnim = NULL;
+        o->header.gfx.animInfo.animID = -1;
+    } else {
+        /* the game's own loader finds the animation; its frame comes from the state */
+        o->header.gfx.animInfo.animID = -1;
+        set_mario_animation(m, s->animID);
+        o->header.gfx.animInfo.animFrame = (s16) s->animFrame;
+        o->header.gfx.animInfo.animYTrans = (s16) s->animYTrans;
+    }
+    cam->x = s->cam[0];
+    cam->y = s->cam[1];
+    cam->z = s->cam[2];
+    cam->yaw = (u16) s->camYaw;
+    cam->pitch = (u16) s->camPitch;
+}
+#endif
+
 /* ---------- bench (make bench) ----------
  * The bench ROM plays a fixed tour from a key script indexed by game frame
  * (build/demo/bench_keys.c, from demo/keys/bench.keys), so every emulator
@@ -572,6 +679,13 @@ int main(void) {
     u32 physCycles = 0, renderCycles = 0, mannequinCycles = 0, stackUsed = 0;
     u32 i;
     char line[256];
+#ifdef DEMO_VIEW
+    struct MailState mail;
+    u32 viewSeq = 0, viewArrived = 0;
+    s32 viewFacets = -1;
+#else
+    struct MailState mailOut;
+#endif
 
     REG_WAITCNT = 0x4317; /* ROM 3/1 wait states, prefetch on */
     stack_paint();
@@ -609,9 +723,24 @@ int main(void) {
     hud_clear();
     lastFlip = gVBlankCount;
     fpsStart = gVBlankCount;
+#ifdef DEMO_VIEW
+    showHud = 0;
+    MAILBOX->seq = 0;
+    MAILBOX->ack = 0;
+    MAILBOX->role = MAIL_ROLE_VIEW;
+    MAILBOX->magic = MAILBOX_MAGIC;
+#else
+    if (sDebug) {
+        MAILBOX->seq = 0;
+        MAILBOX->role = MAIL_ROLE_SOURCE;
+        MAILBOX->magic = MAILBOX_MAGIC;
+    }
+#endif
 
     for (;;) {
-#ifdef DEMO_BENCH
+#if defined(DEMO_VIEW)
+        u32 keys = 0;
+#elif defined(DEMO_BENCH)
         u32 keys = frame < gBenchFrames ? bench_keys(frame) : 0;
 #else
         u32 keys = ~REG_KEYINPUT & 0x3FF;
@@ -621,7 +750,32 @@ int main(void) {
         const struct RQuality *q = &qv;
         u16 *back = (u16 *) ((REG_DISPCNT & DCNT_PAGE) ? 0x06000000 : 0x0600A000);
         u32 t0, t1, t2, tm, work, vblanks;
+        s32 qualityUsed;
         prevKeys = keys;
+#ifdef DEMO_VIEW
+        /* wait for the next state; it names the level and may name the quality step */
+        while (MAILBOX->seq == viewSeq) {}
+        viewSeq = MAILBOX->seq;
+        viewArrived = gVBlankCount;
+        mail_receive(&mail);
+        if (mail.level != sLevel && (u32) mail.level < (u32) gNumHarnessLevels) {
+            sLevel = mail.level;
+            load_level(sLevel);
+            REG_DISPCNT = DCNT_MODE4 | DCNT_BG2 | DCNT_OBJ | DCNT_OBJ_1D;
+            back = (u16 *) 0x0600A000; /* the display is on page 0 again */
+            hud_clear();
+            windowMax = windowCount = 0;
+        }
+        if (mail.quality >= 0 && mail.quality < NUM_QUALITY) quality = mail.quality;
+        qv = kQuality[quality];
+        if ((mail.flags & MAIL_FLAG_FACETS) && viewFacets != sLevel) {
+            /* the level's triangles, once per level: 64 colours in turn, the fog's 4 steps left free below them */
+            u32 ti;
+            for (ti = 0; ti < gRMesh.numTris; ti++) gRMesh.tris[ti].color = (u8) (((ti * 37) & 63) << 2);
+            viewFacets = sLevel;
+        }
+#endif
+        qualityUsed = quality;
 #ifdef DEMO_BENCH
         if (frame == gBenchFrames) bench_done(frame);
 #endif
@@ -641,11 +795,20 @@ int main(void) {
         if (pressed & KEY_SELECT) showHud = !showHud;
 
         t0 = cycles_now();
+#ifdef DEMO_VIEW
+        (void) pressed;
+        mail_apply(&mail, &cam);
+        t1 = cycles_now();
+#else
         mario_frame(keys, pressed);
         check_respawn();
         t1 = cycles_now();
         camera_update(gMarioState, keys, &cam);
+#endif
         player_from_mario(&player);
+#ifdef DEMO_VIEW
+        if (mail.flags & MAIL_FLAG_NO_MARIO) player.visible = 0;
+#endif
 #ifdef DEMO_IMPORTED
         /* Mario's own model, posed by the game's animation and drawn by the
          * renderer inside the scene */
@@ -691,6 +854,19 @@ int main(void) {
         REG_BG2Y = 0;
         hud_commit();
         mannequin_commit();
+#ifdef DEMO_VIEW
+        /* this state's picture is on screen from the next line on */
+        MAILBOX->vblanks = gVBlankCount - viewArrived;
+        MAILBOX->renderCycles = renderCycles;
+        MAILBOX->width = (u32) q->width;
+        MAILBOX->height = (u32) q->height;
+        MAILBOX->ack = viewSeq;
+#else
+        if (sDebug) {
+            mail_capture(&mailOut, &cam, qualityUsed);
+            mail_send(&mailOut);
+        }
+#endif
 #ifdef DEMO_BENCH
         bench_record(frame, vblanks, quality, physCycles, renderCycles);
 #endif
